@@ -77,6 +77,7 @@ model User {
   password     String
   role         Role     @default(PATIENT)
   profileImage String?
+  timezone     String   @default("Asia/Kolkata")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -142,8 +143,10 @@ model MedicineLog {
   updatedAt     DateTime          @updatedAt
 
   // Relations
-  medicine Medicine @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  medicine      Medicine       @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  notifications Notification[]
 
+  @@unique([medicineId, scheduledTime])
   @@index([medicineId])
   @@index([status])
   @@index([scheduledTime])
@@ -170,21 +173,26 @@ model CaregiverConnection {
 }
 
 model Notification {
-  id        String           @id @default(cuid())
-  userId    String
-  type      NotificationType
-  title     String
-  message   String
-  isRead    Boolean          @default(false)
-  metadata  Json?
-  createdAt DateTime         @default(now())
+  id            String           @id @default(cuid())
+  userId        String
+  type          NotificationType
+  title         String
+  message       String
+  isRead        Boolean          @default(false)
+  metadata      Json?
+  medicineLogId String?
+  eventKey      String?
+  createdAt     DateTime         @default(now())
 
   // Relations
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medicineLog MedicineLog? @relation(fields: [medicineLogId], references: [id], onDelete: SetNull)
 
+  @@unique([medicineLogId, eventKey])
   @@index([userId])
   @@index([isRead])
   @@index([type])
+  @@index([medicineLogId])
 }
 
 model Promotion {
