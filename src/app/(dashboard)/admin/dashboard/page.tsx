@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
+import { prisma } from "@/lib/prisma";
 import { StatCard } from "@/components/shared/stat-card";
 import { EmptyState } from "@/components/shared/empty-state";
 import {
@@ -23,6 +24,32 @@ export default async function AdminDashboard() {
 
   const greeting = getGreeting();
   const firstName = session.user.name.split(" ")[0];
+
+  // Fetch live stats
+  const now = new Date();
+  const [userCount, patientCount, caregiverCount, medicineCount, promoStats] =
+    await Promise.all([
+      prisma.user.count(),
+      prisma.user.count({ where: { role: "PATIENT" } }),
+      prisma.user.count({ where: { role: "CAREGIVER" } }),
+      prisma.medicine.count({ where: { isActive: true } }),
+      prisma.promotion.findMany({
+        select: { isActive: true, startDate: true, endDate: true },
+      }),
+    ]);
+
+  const activePromos = promoStats.filter(
+    (p) =>
+      p.isActive &&
+      now >= p.startDate &&
+      (!p.endDate || now <= p.endDate)
+  ).length;
+  const scheduledPromos = promoStats.filter(
+    (p) => p.isActive && now < p.startDate
+  ).length;
+  const expiredPromos = promoStats.filter(
+    (p) => p.isActive && p.endDate && now > p.endDate
+  ).length;
 
   return (
     <div className="animate-fade-in space-y-6">
@@ -48,39 +75,39 @@ export default async function AdminDashboard() {
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 lg:gap-4">
         <StatCard
           label="Total Users"
-          value="—"
+          value={userCount}
           icon={Users}
           color="primary"
         />
         <StatCard
           label="Patients"
-          value="—"
+          value={patientCount}
           icon={Users}
           color="secondary"
         />
         <StatCard
           label="Caregivers"
-          value="—"
+          value={caregiverCount}
           icon={Users}
           color="success"
         />
         <StatCard
           label="Active Medicines"
-          value="—"
+          value={medicineCount}
           icon={Pill}
           color="primary"
         />
         <StatCard
-          label="Doses Today"
-          value="—"
-          icon={CheckCircle2}
-          color="success"
-        />
-        <StatCard
           label="Active Promos"
-          value="—"
+          value={activePromos}
           icon={Megaphone}
           color="warning"
+        />
+        <StatCard
+          label="Scheduled"
+          value={scheduledPromos}
+          icon={CheckCircle2}
+          color="success"
         />
       </div>
 
@@ -120,7 +147,7 @@ export default async function AdminDashboard() {
                 <Megaphone className="w-5 h-5 text-warning-600" />
               </div>
               <h2 className="text-lg font-semibold text-slate-900">
-                Active Promotions
+                Promotions
               </h2>
             </div>
             <Link
@@ -131,11 +158,22 @@ export default async function AdminDashboard() {
               <ArrowRight className="w-4 h-4" />
             </Link>
           </div>
-          <EmptyState
-            icon={Megaphone}
-            title="No active promotions"
-            description="Create and manage dynamic promotions for the platform from the Promotions page."
-          />
+          <div className="p-5">
+            <div className="grid grid-cols-3 gap-3 text-center">
+              <div className="bg-success-50 rounded-xl p-3 border border-success-100">
+                <p className="text-xl font-extrabold text-success-700">{activePromos}</p>
+                <p className="text-[10px] font-bold text-success-600 uppercase">Active</p>
+              </div>
+              <div className="bg-primary-50 rounded-xl p-3 border border-primary-100">
+                <p className="text-xl font-extrabold text-primary-700">{scheduledPromos}</p>
+                <p className="text-[10px] font-bold text-primary-600 uppercase">Scheduled</p>
+              </div>
+              <div className="bg-slate-100 rounded-xl p-3 border border-slate-200">
+                <p className="text-xl font-extrabold text-slate-600">{expiredPromos}</p>
+                <p className="text-[10px] font-bold text-slate-500 uppercase">Expired</p>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

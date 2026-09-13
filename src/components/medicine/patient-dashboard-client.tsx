@@ -21,6 +21,7 @@ import { MedicineTypeIcon } from "@/components/medicine/medicine-type-icon";
 import { DoseStatusBadge } from "@/components/medicine/dose-status-badge";
 import { ReminderDialog } from "@/components/medicine/reminder-dialog";
 import { DashboardSkeleton } from "@/components/shared/loading-skeleton";
+import { PromotionCard } from "@/components/promotions/promotion-card";
 import type { MedicineLogStatus, MedicineType } from "@prisma/client";
 
 interface DoseLog {
@@ -40,6 +41,16 @@ interface DoseLog {
   };
 }
 
+interface PromotionData {
+  id: string;
+  title: string;
+  description: string | null;
+  companyName: string;
+  medicineName: string | null;
+  imageUrl: string | null;
+  label: string;
+}
+
 interface DashboardClientProps {
   userName: string;
   greeting: string;
@@ -54,6 +65,7 @@ export default function PatientDashboardClient({
   const [logs, setLogs] = useState<DoseLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedLog, setSelectedLog] = useState<DoseLog | null>(null);
+  const [promotions, setPromotions] = useState<PromotionData[]>([]);
 
   const firstName = userName.split(" ")[0];
 
@@ -71,12 +83,24 @@ export default function PatientDashboardClient({
     }
   }, []);
 
+  const fetchPromotions = useCallback(async () => {
+    try {
+      const res = await fetch("/api/promotions");
+      const data = await res.json();
+      if (data.success) {
+        setPromotions(data.data || []);
+      }
+    } catch {
+      // Silent fail — promotions are non-critical
+    }
+  }, []);
+
   useEffect(() => {
     fetchLogs();
-    // Refresh every 60 seconds
+    fetchPromotions();
     const interval = setInterval(fetchLogs, 60000);
     return () => clearInterval(interval);
-  }, [fetchLogs]);
+  }, [fetchLogs, fetchPromotions]);
 
   // ─── Stats Calculation ───
   const totalScheduled = logs.length;
@@ -92,7 +116,6 @@ export default function PatientDashboardClient({
   const completionRate = finalized > 0 ? Math.round((taken / finalized) * 100) : null;
 
   // Next pending dose
-  const now = new Date();
   const pendingLogs = logs.filter(
     (l) => l.status === "PENDING" || l.status === "SNOOZED"
   );
@@ -376,7 +399,7 @@ export default function PatientDashboardClient({
               </div>
             </div>
 
-            {/* Right Column: Quick Actions */}
+            {/* Right Column: Quick Actions + Promotions */}
             <div className="space-y-6">
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
                 <h3 className="text-sm font-bold text-slate-400 uppercase tracking-wider pl-1">
@@ -411,8 +434,32 @@ export default function PatientDashboardClient({
                     <span>Notifications</span>
                     <Bell className="w-4 h-4 text-slate-400" />
                   </Link>
+                  <Link
+                    href="/patient/progress"
+                    className="flex items-center justify-between p-3.5 rounded-xl border border-primary-200 bg-primary-50/30 hover:bg-primary-50 transition-all font-semibold text-sm text-primary-700"
+                  >
+                    <span>View Progress</span>
+                    <TrendingUp className="w-4 h-4 text-primary-500" />
+                  </Link>
                 </div>
               </div>
+
+              {/* Promotions — secondary, clearly labeled */}
+              {promotions.length > 0 && (
+                <div className="space-y-3">
+                  {promotions.map((promo) => (
+                    <PromotionCard
+                      key={promo.id}
+                      title={promo.title}
+                      description={promo.description}
+                      companyName={promo.companyName}
+                      medicineName={promo.medicineName}
+                      imageUrl={promo.imageUrl}
+                      label={promo.label}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </>

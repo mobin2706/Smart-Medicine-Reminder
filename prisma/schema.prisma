@@ -52,19 +52,7 @@ enum NotificationType {
   PROMOTION
 }
 
-enum PromotionStatus {
-  DRAFT
-  ACTIVE
-  PAUSED
-  EXPIRED
-  ARCHIVED
-}
 
-enum DisplayLocation {
-  LANDING_PAGE
-  PATIENT_DASHBOARD
-  CAREGIVER_DASHBOARD
-}
 
 // ──────────────────────────────────────────────
 // MODELS
@@ -153,14 +141,16 @@ model MedicineLog {
 }
 
 model CaregiverConnection {
-  id             String           @id @default(cuid())
-  patientId      String
-  caregiverId    String
-  relationship   String?
-  status         ConnectionStatus @default(PENDING)
-  invitationCode String?          @unique
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  id                   String           @id @default(cuid())
+  patientId            String
+  caregiverId          String
+  relationship         String?
+  status               ConnectionStatus @default(PENDING)
+  invitationCode       String?          @unique
+  invitationExpiresAt  DateTime?
+  connectedAt          DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
 
   // Relations
   patient   User @relation("PatientUser", fields: [patientId], references: [id], onDelete: Cascade)
@@ -170,25 +160,27 @@ model CaregiverConnection {
   @@index([patientId])
   @@index([caregiverId])
   @@index([status])
+  @@index([invitationCode])
 }
 
 model Notification {
-  id            String           @id @default(cuid())
-  userId        String
-  type          NotificationType
-  title         String
-  message       String
-  isRead        Boolean          @default(false)
-  metadata      Json?
-  medicineLogId String?
-  eventKey      String?
-  createdAt     DateTime         @default(now())
+  id             String           @id @default(cuid())
+  userId         String
+  type           NotificationType
+  title          String
+  message        String
+  isRead         Boolean          @default(false)
+  metadata       Json?
+  medicineLogId  String?
+  eventKey       String?
+  acknowledgedAt DateTime?
+  createdAt      DateTime         @default(now())
 
   // Relations
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   medicineLog MedicineLog? @relation(fields: [medicineLogId], references: [id], onDelete: SetNull)
 
-  @@unique([medicineLogId, eventKey])
+  @@unique([userId, medicineLogId, eventKey])
   @@index([userId])
   @@index([isRead])
   @@index([type])
@@ -196,25 +188,20 @@ model Notification {
 }
 
 model Promotion {
-  id               String           @id @default(cuid())
-  companyName      String
-  companyLogo      String?
-  productName      String
-  productImage     String?
-  title            String
-  description      String
-  ctaText          String           @default("Learn More")
-  ctaLink          String
-  status           PromotionStatus  @default(DRAFT)
-  priority         Int              @default(0)
-  displayLocations DisplayLocation[]
-  startDate        DateTime
-  endDate          DateTime?
-  isActive         Boolean          @default(true)
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
+  id           String   @id @default(cuid())
+  title        String
+  description  String?
+  companyName  String
+  medicineName String?
+  imageUrl     String?
+  label        String   @default("Sponsored")
+  startDate    DateTime
+  endDate      DateTime?
+  isActive     Boolean  @default(true)
+  priority     Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  @@index([status])
-  @@index([isActive])
+  @@index([isActive, startDate, endDate])
   @@index([priority])
 }
