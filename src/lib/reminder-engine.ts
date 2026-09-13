@@ -26,6 +26,7 @@ export interface ProcessingSummary {
   snoozesProcessed: number;
   missedLogs: number;
   notificationsCreated: number;
+  caregiverAlertsCreated: number;
   errors: string[];
 }
 
@@ -41,6 +42,7 @@ export async function processReminders(): Promise<ProcessingSummary> {
     snoozesProcessed: 0,
     missedLogs: 0,
     notificationsCreated: 0,
+    caregiverAlertsCreated: 0,
     errors: [],
   };
 
@@ -212,7 +214,7 @@ async function processExpiredDoses(summary: ProcessingSummary): Promise<void> {
     include: {
       medicine: {
         include: {
-          user: { select: { id: true } },
+          user: { select: { id: true, name: true } },
         },
       },
     },
@@ -225,7 +227,7 @@ async function processExpiredDoses(summary: ProcessingSummary): Promise<void> {
         data: { status: "MISSED" },
       });
 
-      // Create MISSED notification (idempotent)
+      // Create MISSED notification for the patient (idempotent)
       await createNotificationIfNotExists(
         log.medicine.user.id,
         log.id,
@@ -237,6 +239,36 @@ async function processExpiredDoses(summary: ProcessingSummary): Promise<void> {
 
       summary.missedLogs++;
       summary.notificationsCreated++;
+
+      // ─── Phase 5: Caregiver Escalation ───
+      // Find all ACTIVE caregivers for this patient
+      const connections = await prisma.caregiverConnection.findMany({
+        where: {
+          patientId: log.medicine.user.id,
+          status: "ACTIVE",
+        },
+        select: { caregiverId: true },
+      });
+
+      for (const conn of connections) {
+        try {
+          const created = await createNotificationIfNotExists(
+            conn.caregiverId,
+            log.id,
+            NOTIFICATION_EVENTS.CAREGIVER_ALERT,
+            "CAREGIVER_ALERT",
+            "Missed Medicine Alert",
+            `${log.medicine.user.name} missed ${log.medicine.name} (${log.medicine.dosage}) scheduled for ${formatTimeFromDate(log.scheduledTime, log.medicine.userId)}.`
+          );
+          if (created) {
+            summary.caregiverAlertsCreated++;
+          }
+        } catch (cgError) {
+          summary.errors.push(
+            `CaregiverAlert ${conn.caregiverId}: ${cgError instanceof Error ? cgError.message : "Unknown"}`
+          );
+        }
+      }
     } catch (error) {
       summary.errors.push(
         `Missed ${log.id}: ${error instanceof Error ? error.message : "Unknown error"}`
@@ -392,14 +424,16 @@ async function createNotificationIfNotExists(
   userId: string,
   medicineLogId: string,
   eventKey: string,
-  type: "MEDICINE_REMINDER" | "MISSED_MEDICINE",
+  type: "MEDICINE_REMINDER" | "MISSED_MEDICINE" | "CAREGIVER_ALERT",
   title: string,
   message: string
 ): Promise<boolean> {
   try {
+    // Use the new 3-field unique: (userId, medicineLogId, eventKey)
     const existing = await prisma.notification.findUnique({
       where: {
-        medicineLogId_eventKey: {
+        userId_medicineLogId_eventKey: {
+          userId,
           medicineLogId,
           eventKey,
         },

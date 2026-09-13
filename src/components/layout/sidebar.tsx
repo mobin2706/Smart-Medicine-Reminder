@@ -35,6 +35,7 @@ const patientNav = [
   { label: "History", href: "/patient/history", icon: History },
   { label: "Progress", href: "/patient/progress", icon: TrendingUp },
   { label: "Notifications", href: "/patient/notifications", icon: Bell },
+  { label: "Caregivers", href: "/patient/caregivers", icon: Users },
   { label: "AI Assistant", href: "/patient/assistant", icon: Bot },
 ];
 

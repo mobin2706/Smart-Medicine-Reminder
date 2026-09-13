@@ -20,13 +20,14 @@ export type SnoozeDuration = (typeof SNOOZE_DURATIONS)[number];
 export const SCHEDULE_LOOKBACK_MINUTES = 10;
 
 /**
- * Notification event keys — used with medicineLogId
- * to form the unique (medicineLogId, eventKey) constraint.
+ * Notification event keys — used with (userId, medicineLogId, eventKey)
+ * to form the unique constraint for per-recipient idempotency.
  */
 export const NOTIFICATION_EVENTS = {
   INITIAL_REMINDER: "INITIAL_REMINDER",
   SNOOZE_REMINDER: "SNOOZE_REMINDER",
   MISSED_NOTIFICATION: "MISSED_NOTIFICATION",
+  CAREGIVER_ALERT: "CAREGIVER_ALERT",
 } as const;
 
 /**
