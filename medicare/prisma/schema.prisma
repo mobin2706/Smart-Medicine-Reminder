@@ -74,6 +74,7 @@ model User {
   notifications         Notification[]
   caregiverConnections  CaregiverConnection[] @relation("CaregiverUser")
   patientConnections    CaregiverConnection[] @relation("PatientUser")
+  mobileRefreshTokens   MobileRefreshToken[]
 
   @@index([email])
   @@index([role])
@@ -204,4 +205,23 @@ model Promotion {
 
   @@index([isActive, startDate, endDate])
   @@index([priority])
+}
+
+// ──────────────────────────────────────────────
+// MOBILE AUTH
+// ──────────────────────────────────────────────
+
+model MobileRefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
 }

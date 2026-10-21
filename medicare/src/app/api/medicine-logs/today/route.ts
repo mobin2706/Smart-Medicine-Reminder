@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 import { reconcileForPatient } from "@/lib/reminder-engine";
 
@@ -9,10 +9,10 @@ import { reconcileForPatient } from "@/lib/reminder-engine";
  * Returns today's MedicineLog entries for the authenticated patient.
  * Runs on-demand reconciliation as a safety net before fetching.
  */
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
@@ -20,15 +20,15 @@ export async function GET() {
     }
 
     // On-demand reconciliation — ensures logs exist even if cron hasn't run
-    await reconcileForPatient(session.user.id);
+    await reconcileForPatient(user.id);
 
     // Get the user's timezone
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.id },
       select: { timezone: true },
     });
 
-    const timezone = user?.timezone || "Asia/Kolkata";
+    const timezone = dbUser?.timezone || "Asia/Kolkata";
 
     // Calculate today's boundaries in the user's timezone
     const now = new Date();
@@ -48,7 +48,7 @@ export async function GET() {
     const logs = await prisma.medicineLog.findMany({
       where: {
         medicine: {
-          userId: session.user.id,
+          userId: user.id,
         },
         scheduledTime: {
           gte: utcTodayStart,

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 
 // ─── GET /api/medicines ───
@@ -7,15 +7,15 @@ import { prisma } from "@/lib/prisma";
 
 export async function GET(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
       );
     }
 
-    if (session.user.role !== "PATIENT") {
+    if (user.role !== "PATIENT") {
       return NextResponse.json(
         { success: false, error: "Only patients can access medicines" },
         { status: 403 }
@@ -28,7 +28,7 @@ export async function GET(request: Request) {
 
     // Build where clause — always scoped to authenticated user
     const where: Record<string, unknown> = {
-      userId: session.user.id,
+      userId: user.id,
     };
 
     if (search) {
@@ -74,15 +74,15 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
       );
     }
 
-    if (session.user.role !== "PATIENT") {
+    if (user.role !== "PATIENT") {
       return NextResponse.json(
         { success: false, error: "Only patients can create medicines" },
         { status: 403 }
@@ -152,7 +152,7 @@ export async function POST(request: Request) {
     const medicine = await prisma.$transaction(async (tx) => {
       const med = await tx.medicine.create({
         data: {
-          userId: session.user.id, // Always from session, never from client
+          userId: user.id, // Always from authenticated user, never from client
           name: name.trim(),
           type,
           dosage: dosage.trim(),

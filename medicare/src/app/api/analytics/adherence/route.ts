@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -22,8 +22,8 @@ import { prisma } from "@/lib/prisma";
  */
 export async function GET(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
@@ -31,19 +31,19 @@ export async function GET(request: Request) {
     }
 
     // Get user timezone
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.id },
       select: { timezone: true, role: true },
     });
 
-    if (!user || user.role !== "PATIENT") {
+    if (!dbUser || dbUser.role !== "PATIENT") {
       return NextResponse.json(
         { success: false, error: "Forbidden" },
         { status: 403 }
       );
     }
 
-    const timezone = user.timezone || "Asia/Kolkata";
+    const timezone = dbUser.timezone || "Asia/Kolkata";
     const { searchParams } = new URL(request.url);
     const range = searchParams.get("range") || "7d";
     const medicineIdFilter = searchParams.get("medicineId") || undefined;
@@ -121,7 +121,7 @@ export async function GET(request: Request) {
     // ─── Fetch logs in range ───
     const whereClause: Record<string, unknown> = {
       medicine: {
-        userId: session.user.id,
+        userId: user.id,
         ...(medicineIdFilter ? { id: medicineIdFilter } : {}),
       },
       scheduledTime: {

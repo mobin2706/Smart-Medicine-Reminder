@@ -1,413 +1,284 @@
-import React from "react";
-import { View, Text, ScrollView, StyleSheet } from "react-native";
+import { useEffect, useState, useCallback } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  RefreshControl,
+  ActivityIndicator,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Colors } from "../../constants/colors";
 import { Typography } from "../../constants/typography";
-import { Spacing, Radius, Shadow } from "../../constants/spacing";
+import { Spacing } from "../../constants/spacing";
+import { SafeHeader } from "../../components/SafeHeader";
 import { Card } from "../../components/Card";
-import { StatusBadge } from "../../components/StatusBadge";
+import { ErrorState } from "../../components/ErrorState";
+import { EmptyState } from "../../components/EmptyState";
+import { useAuth } from "../../context/auth-context";
+import { DoseService } from "../../services/dose-service";
+import type { MedicineLog } from "../../types";
 
-/**
- * Patient Home / Dashboard
- *
- * Phase 1: Shows mock data cards to demonstrate the UI.
- * Real data will be fetched in a future phase.
- */
-export default function HomeScreen() {
+export default function PatientDashboard() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { user } = useAuth();
+  const [logs, setLogs] = useState<MedicineLog[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchData = useCallback(async () => {
+    setError(null);
+    const result = await DoseService.getTodayDoses();
+    if (result.success && result.data) {
+      setLogs(result.data);
+    } else {
+      setError(result.error || "Failed to load today's schedule.");
+    }
+    setLoading(false);
+    setRefreshing(false);
+  }, []);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    fetchData();
+  }, [fetchData]);
+
+  // Compute stats
+  const taken = logs.filter((l) => l.status === "TAKEN").length;
+  const pending = logs.filter((l) => l.status === "PENDING" || l.status === "SNOOZED").length;
+  const missed = logs.filter((l) => l.status === "MISSED").length;
+  const total = logs.length;
+
+  const nextDose = logs.find(
+    (l) => l.status === "PENDING" || l.status === "SNOOZED"
+  );
+
+  const greeting = getGreeting();
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={{
-        paddingTop: insets.top + Spacing.base,
-        paddingBottom: insets.bottom + Spacing["3xl"],
-      }}
-    >
-      {/* ── Greeting ── */}
-      <View style={styles.greeting}>
-        <View>
-          <Text style={styles.greetingLabel}>Good Morning 👋 (Demo)</Text>
-          <Text style={styles.greetingName}>John Demo</Text>
+    <View style={styles.container}>
+      <SafeHeader title="Dashboard" />
+      <ScrollView
+        contentContainerStyle={{ paddingBottom: insets.bottom + Spacing["3xl"] }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      >
+        {/* Greeting */}
+        <View style={styles.greetingSection}>
+          <Text style={styles.greeting}>{greeting},</Text>
+          <Text style={styles.userName}>{user?.name || "Patient"}</Text>
         </View>
-        <View style={styles.avatarCircle}>
-          <Ionicons name="person" size={24} color={Colors.primary[600]} />
-        </View>
-      </View>
 
-      {/* ── Today's Summary ── */}
-      <View style={styles.summaryRow}>
-        <SummaryCard
-          icon="checkmark-circle"
-          iconColor={Colors.success[500]}
-          label="Taken"
-          value="3"
-          bgColor={Colors.success[50]}
-        />
-        <SummaryCard
-          icon="time"
-          iconColor={Colors.warning[500]}
-          label="Pending"
-          value="2"
-          bgColor={Colors.warning[50]}
-        />
-        <SummaryCard
-          icon="close-circle"
-          iconColor={Colors.destructive[500]}
-          label="Missed"
-          value="0"
-          bgColor={Colors.destructive[50]}
-        />
-      </View>
+        {loading ? (
+          <ActivityIndicator size="large" color={Colors.primary[600]} style={{ marginTop: 60 }} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={fetchData} />
+        ) : (
+          <>
+            {/* Stats Row */}
+            <View style={styles.statsRow}>
+              <StatCard label="Taken" value={taken} color={Colors.status.success} icon="checkmark-circle" />
+              <StatCard label="Pending" value={pending} color={Colors.status.warning} icon="time" />
+              <StatCard label="Missed" value={missed} color={Colors.status.error} icon="close-circle" />
+            </View>
 
-      {/* ── Next Medicine ── */}
-      <Text style={styles.sectionTitle}>Up Next (Demo)</Text>
-      <Card style={styles.nextMedicineCard}>
-        <View style={styles.nextMedicineRow}>
-          <View style={styles.medicineIconWrap}>
-            <Ionicons name="medical" size={28} color={Colors.primary[600]} />
-          </View>
-          <View style={styles.nextMedicineInfo}>
-            <Text style={styles.medicineName}>Metformin 500mg</Text>
-            <Text style={styles.medicineDetail}>1 Tablet • After breakfast</Text>
-            <View style={styles.timeRow}>
-              <Ionicons
-                name="time-outline"
-                size={16}
-                color={Colors.textMuted}
+            {/* Progress Bar */}
+            {total > 0 && (
+              <Card style={styles.progressCard}>
+                <View style={styles.progressHeader}>
+                  <Text style={styles.progressLabel}>Today&apos;s Progress</Text>
+                  <Text style={styles.progressValue}>
+                    {taken}/{total} doses
+                  </Text>
+                </View>
+                <View style={styles.progressBarBg}>
+                  <View
+                    style={[
+                      styles.progressBarFill,
+                      { width: `${total > 0 ? (taken / total) * 100 : 0}%` },
+                    ]}
+                  />
+                </View>
+              </Card>
+            )}
+
+            {/* Next Dose */}
+            {nextDose && nextDose.medicine && (
+              <Card style={styles.nextDoseCard}>
+                <Text style={styles.nextDoseLabel}>Next Dose</Text>
+                <View style={styles.nextDoseRow}>
+                  <View style={styles.nextDoseIcon}>
+                    <Ionicons name="medical" size={24} color={Colors.primary[600]} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.nextDoseName}>{nextDose.medicine.name}</Text>
+                    <Text style={styles.nextDoseInfo}>
+                      {nextDose.medicine.dosage} •{" "}
+                      {new Date(nextDose.scheduledTime).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </Text>
+                  </View>
+                </View>
+              </Card>
+            )}
+
+            {/* Today's Doses */}
+            <Text style={styles.sectionTitle}>Today&apos;s Schedule</Text>
+            {logs.length === 0 ? (
+              <EmptyState
+                icon="calendar-outline"
+                title="No doses today"
+                message="No medicines scheduled for today."
               />
-              <Text style={styles.timeText}>8:30 AM — in 45 minutes</Text>
-            </View>
-          </View>
-          <StatusBadge status="PENDING" />
-        </View>
-      </Card>
-
-      {/* ── Today's Schedule Preview ── */}
-      <Text style={styles.sectionTitle}>Today's Schedule (Demo)</Text>
-      {MOCK_SCHEDULE.map((item) => (
-        <Card key={item.id} style={styles.scheduleCard}>
-          <View style={styles.scheduleRow}>
-            <View style={[styles.timePill, { backgroundColor: item.bgColor }]}>
-              <Text
-                style={[styles.timePillText, { color: item.textColor }]}
-              >
-                {item.time}
-              </Text>
-            </View>
-            <View style={styles.scheduleInfo}>
-              <Text style={styles.scheduleMedicine}>{item.name}</Text>
-              <Text style={styles.scheduleDosage}>{item.dosage}</Text>
-            </View>
-            <StatusBadge status={item.status} />
-          </View>
-        </Card>
-      ))}
-
-      {/* ── Quick Actions ── */}
-      <Text style={styles.sectionTitle}>Quick Actions</Text>
-      <View style={styles.quickActionsRow}>
-        <QuickAction
-          icon="add-circle-outline"
-          label="Add Medicine"
-          color={Colors.primary[600]}
-          bgColor={Colors.primary[50]}
-        />
-        <QuickAction
-          icon="people-outline"
-          label="Caregiver"
-          color={Colors.secondary[600]}
-          bgColor={Colors.secondary[50]}
-        />
-        <QuickAction
-          icon="notifications-outline"
-          label="Reminders"
-          color={Colors.warning[600]}
-          bgColor={Colors.warning[50]}
-        />
-        <QuickAction
-          icon="chatbubbles-outline"
-          label="Assistant"
-          color={Colors.success[600]}
-          bgColor={Colors.success[50]}
-        />
-      </View>
-    </ScrollView>
+            ) : (
+              logs.map((log) => (
+                <DoseItem key={log.id} log={log} />
+              ))
+            )}
+          </>
+        )}
+      </ScrollView>
+    </View>
   );
 }
 
-// ── Summary Card ──
-
-function SummaryCard({
-  icon,
-  iconColor,
+function StatCard({
   label,
   value,
-  bgColor,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  iconColor: string;
-  label: string;
-  value: string;
-  bgColor: string;
-}) {
-  return (
-    <View style={[styles.summaryCard, { backgroundColor: bgColor }]}>
-      <Ionicons name={icon} size={24} color={iconColor} />
-      <Text style={styles.summaryValue}>{value}</Text>
-      <Text style={styles.summaryLabel}>{label}</Text>
-    </View>
-  );
-}
-
-// ── Quick Action ──
-
-function QuickAction({
-  icon,
-  label,
   color,
-  bgColor,
+  icon,
 }: {
-  icon: keyof typeof Ionicons.glyphMap;
   label: string;
+  value: number;
   color: string;
-  bgColor: string;
+  icon: keyof typeof Ionicons.glyphMap;
 }) {
   return (
-    <View style={styles.quickAction}>
-      <View style={[styles.quickActionIcon, { backgroundColor: bgColor }]}>
-        <Ionicons name={icon} size={24} color={color} />
-      </View>
-      <Text style={styles.quickActionLabel}>{label}</Text>
-    </View>
+    <Card style={styles.statCard}>
+      <Ionicons name={icon} size={24} color={color} />
+      <Text style={[styles.statValue, { color }]}>{value}</Text>
+      <Text style={styles.statLabel}>{label}</Text>
+    </Card>
   );
 }
 
-// ── Mock Data ──
+function DoseItem({ log }: { log: MedicineLog }) {
+  const statusColor = {
+    PENDING: Colors.status.warning,
+    SNOOZED: Colors.primary[400],
+    TAKEN: Colors.status.success,
+    MISSED: Colors.status.error,
+    SKIPPED: Colors.neutral[400],
+  }[log.status];
 
-import type { MedicineLogStatus } from "../../types";
+  return (
+    <Card style={styles.doseItem}>
+      <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+      <View style={{ flex: 1 }}>
+        <Text style={styles.doseName}>{log.medicine?.name || "Medicine"}</Text>
+        <Text style={styles.doseInfo}>
+          {log.medicine?.dosage} •{" "}
+          {new Date(log.scheduledTime).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </Text>
+      </View>
+      <Text style={[styles.doseStatus, { color: statusColor }]}>
+        {log.status}
+      </Text>
+    </Card>
+  );
+}
 
-const MOCK_SCHEDULE: {
-  id: string;
-  time: string;
-  name: string;
-  dosage: string;
-  status: MedicineLogStatus;
-  bgColor: string;
-  textColor: string;
-}[] = [
-  {
-    id: "1",
-    time: "7:00 AM",
-    name: "Lisinopril 10mg",
-    dosage: "1 Tablet",
-    status: "TAKEN",
-    bgColor: Colors.success[100],
-    textColor: Colors.success[700],
-  },
-  {
-    id: "2",
-    time: "7:00 AM",
-    name: "Aspirin 81mg",
-    dosage: "1 Tablet",
-    status: "TAKEN",
-    bgColor: Colors.success[100],
-    textColor: Colors.success[700],
-  },
-  {
-    id: "3",
-    time: "8:30 AM",
-    name: "Metformin 500mg",
-    dosage: "1 Tablet",
-    status: "PENDING",
-    bgColor: Colors.warning[100],
-    textColor: Colors.warning[700],
-  },
-  {
-    id: "4",
-    time: "1:00 PM",
-    name: "Vitamin D3",
-    dosage: "1 Capsule",
-    status: "PENDING",
-    bgColor: Colors.warning[100],
-    textColor: Colors.warning[700],
-  },
-  {
-    id: "5",
-    time: "9:00 PM",
-    name: "Atorvastatin 20mg",
-    dosage: "1 Tablet",
-    status: "PENDING",
-    bgColor: Colors.slate[100],
-    textColor: Colors.slate[600],
-  },
-];
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 17) return "Good afternoon";
+  return "Good evening";
+}
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
+  container: { flex: 1, backgroundColor: Colors.background },
+  greetingSection: { paddingHorizontal: Spacing.xl, marginBottom: Spacing.lg },
+  greeting: { ...Typography.body, color: Colors.neutral[500] },
+  userName: { ...Typography.h2, color: Colors.neutral[900] },
+  statsRow: {
+    flexDirection: "row",
+    paddingHorizontal: Spacing.xl,
+    gap: Spacing.sm,
+    marginBottom: Spacing.md,
   },
-  greeting: {
+  statCard: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: Spacing.md,
+    gap: 4,
+  },
+  statValue: { ...Typography.h2, fontSize: 28 },
+  statLabel: { ...Typography.caption, color: Colors.neutral[500] },
+  progressCard: { marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
+  progressHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: Spacing["2xl"],
-    marginBottom: Spacing.xl,
+    marginBottom: Spacing.sm,
   },
-  greetingLabel: {
-    ...Typography.body,
-    color: Colors.textSecondary,
+  progressLabel: { ...Typography.label, color: Colors.neutral[600] },
+  progressValue: { ...Typography.label, color: Colors.primary[600] },
+  progressBarBg: {
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: Colors.neutral[100],
   },
-  greetingName: {
-    ...Typography.heading2,
-    color: Colors.textPrimary,
+  progressBarFill: {
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: Colors.primary[500],
   },
-  avatarCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: Colors.primary[50],
-    borderWidth: 2,
-    borderColor: Colors.primary[200],
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  // Summary
-  summaryRow: {
-    flexDirection: "row",
-    paddingHorizontal: Spacing["2xl"],
-    gap: Spacing.md,
-    marginBottom: Spacing.xl,
-  },
-  summaryCard: {
-    flex: 1,
-    alignItems: "center",
-    paddingVertical: Spacing.base,
-    borderRadius: Radius.lg,
-  },
-  summaryValue: {
-    ...Typography.heading2,
-    color: Colors.textPrimary,
-    marginTop: Spacing.xs,
-  },
-  summaryLabel: {
+  nextDoseCard: { marginHorizontal: Spacing.xl, marginBottom: Spacing.lg },
+  nextDoseLabel: {
     ...Typography.caption,
-    color: Colors.textSecondary,
+    color: Colors.primary[600],
+    fontWeight: "700",
+    textTransform: "uppercase",
+    marginBottom: Spacing.sm,
+    letterSpacing: 1,
   },
-
-  // Section
-  sectionTitle: {
-    ...Typography.heading3,
-    color: Colors.textPrimary,
-    paddingHorizontal: Spacing["2xl"],
-    marginBottom: Spacing.md,
-    marginTop: Spacing.sm,
-  },
-
-  // Next Medicine
-  nextMedicineCard: {
-    marginHorizontal: Spacing["2xl"],
-    marginBottom: Spacing.xl,
-    borderLeftWidth: 4,
-    borderLeftColor: Colors.primary[600],
-  },
-  nextMedicineRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  medicineIconWrap: {
+  nextDoseRow: { flexDirection: "row", alignItems: "center", gap: Spacing.md },
+  nextDoseIcon: {
     width: 48,
     height: 48,
     borderRadius: 12,
     backgroundColor: Colors.primary[50],
-    alignItems: "center",
     justifyContent: "center",
-    marginRight: Spacing.md,
-  },
-  nextMedicineInfo: {
-    flex: 1,
-  },
-  medicineName: {
-    ...Typography.bodyBold,
-    color: Colors.textPrimary,
-  },
-  medicineDetail: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  timeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    marginTop: 4,
-  },
-  timeText: {
-    ...Typography.caption,
-    color: Colors.textMuted,
-  },
-
-  // Schedule
-  scheduleCard: {
-    marginHorizontal: Spacing["2xl"],
-    marginBottom: Spacing.md,
-    padding: Spacing.base,
-  },
-  scheduleRow: {
-    flexDirection: "row",
     alignItems: "center",
   },
-  timePill: {
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.xs,
-    borderRadius: Radius.sm,
-    marginRight: Spacing.md,
-    minWidth: 72,
-    alignItems: "center",
+  nextDoseName: { ...Typography.bodyLarge, color: Colors.neutral[900], fontWeight: "600" },
+  nextDoseInfo: { ...Typography.body, color: Colors.neutral[500] },
+  sectionTitle: {
+    ...Typography.h3,
+    color: Colors.neutral[800],
+    paddingHorizontal: Spacing.xl,
+    marginBottom: Spacing.sm,
+    marginTop: Spacing.sm,
   },
-  timePillText: {
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  scheduleInfo: {
-    flex: 1,
-  },
-  scheduleMedicine: {
-    ...Typography.bodyBold,
-    color: Colors.textPrimary,
-  },
-  scheduleDosage: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-
-  // Quick Actions
-  quickActionsRow: {
+  doseItem: {
     flexDirection: "row",
-    paddingHorizontal: Spacing["2xl"],
+    alignItems: "center",
+    marginHorizontal: Spacing.xl,
+    marginBottom: Spacing.xs,
     gap: Spacing.md,
-    marginBottom: Spacing.base,
   },
-  quickAction: {
-    flex: 1,
-    alignItems: "center",
-    gap: Spacing.sm,
-  },
-  quickActionIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  quickActionLabel: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-    fontWeight: "600",
-    textAlign: "center",
-  },
+  statusDot: { width: 12, height: 12, borderRadius: 6 },
+  doseName: { ...Typography.body, color: Colors.neutral[900], fontWeight: "600" },
+  doseInfo: { ...Typography.caption, color: Colors.neutral[500] },
+  doseStatus: { ...Typography.caption, fontWeight: "700", textTransform: "uppercase" },
 });

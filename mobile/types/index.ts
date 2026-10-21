@@ -43,7 +43,7 @@ export interface User {
   email: string;
   role: Role;
   profileImage?: string | null;
-  timezone: string;
+  timezone?: string;
 }
 
 export interface Medicine {
@@ -57,6 +57,8 @@ export interface Medicine {
   startDate: string;
   endDate?: string | null;
   isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
   schedules?: MedicineSchedule[];
 }
 
@@ -128,6 +130,7 @@ export interface ApiResponse<T = unknown> {
   data?: T;
   error?: string;
   message?: string;
+  [key: string]: unknown;
 }
 
 // ── Auth ──
@@ -144,17 +147,106 @@ export interface SignupPayload {
   role: "PATIENT" | "CAREGIVER";
 }
 
-export interface AuthSession {
+export interface AuthResponse {
+  success: boolean;
   user: User;
-  token: string;
+  accessToken: string;
+  refreshToken: string;
+  error?: string;
+  message?: string;
 }
 
-// ── Adherence Analytics ──
+// ── Medicine Payloads ──
 
-export interface AdherenceSummary {
+export interface ScheduleEntry {
+  reminderTime: string; // "HH:mm"
+  daysOfWeek?: number[] | null;
+}
+
+export interface MedicineCreatePayload {
+  name: string;
+  type: MedicineType;
+  dosage: string;
+  frequency: string;
+  instructions?: string;
+  startDate: string; // ISO string
+  endDate?: string | null;
+  schedules: ScheduleEntry[];
+}
+
+export interface MedicineUpdatePayload {
+  name?: string;
+  type?: MedicineType;
+  dosage?: string;
+  frequency?: string;
+  instructions?: string | null;
+  startDate?: string;
+  endDate?: string | null;
+  isActive?: boolean;
+  schedules?: ScheduleEntry[];
+}
+
+// ── Adherence Analytics (matches /api/analytics/adherence response) ──
+
+export interface AdherenceData {
+  range: {
+    type: string;
+    startDate: string;
+    endDate: string;
+    label: string;
+  };
+  summary: {
+    taken: number;
+    missed: number;
+    skipped: number;
+    pending: number;
+    completionRate: number | null;
+    totalFinalized: number;
+  };
+  daily: DailyAdherence[];
+  perMedicine: MedicineAdherence[];
+  mostMissed: {
+    id: string;
+    name: string;
+    type: string;
+    dosage: string;
+    missedCount: number;
+  } | null;
+  streaks: {
+    current: number;
+    longest: number;
+  };
+  calendar: CalendarEntry[];
+}
+
+export interface DailyAdherence {
+  date: string;
+  taken: number;
+  missed: number;
+  skipped: number;
+  pending: number;
+  total: number;
+  completionRate: number | null;
+}
+
+export interface MedicineAdherence {
+  id: string;
+  name: string;
+  type: string;
+  dosage: string;
   taken: number;
   missed: number;
   skipped: number;
   total: number;
-  completionRate: number;
+  completionRate: number | null;
+}
+
+export interface CalendarEntry {
+  date: string;
+  level: 0 | 1 | 2 | 3 | 4;
+  taken: number;
+  missed: number;
+  skipped: number;
+  total: number;
+  completionRate: number | null;
 }

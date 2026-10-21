@@ -1,20 +1,32 @@
-import { api } from "../lib/api";
-import type { ApiResponse, Notification } from "../types";
-
 /**
- * Notification Service — Fetch and manage notifications.
- * Placeholder: Will be implemented in a later mobile phase.
+ * MediCare Mobile — Notification Service
+ *
+ * Fetches and manages notifications from the existing backend API.
+ * Uses the authenticated API client with auto-refresh.
+ *
+ * NOTE: This is data integration only — no push notifications in Phase 2.
  */
+
+import { api } from "../lib/api";
+import type { Notification } from "../types";
+
 export const NotificationService = {
-  async getAll(): Promise<ApiResponse<Notification[]>> {
-    return api.get<Notification[]>("/api/notifications");
+  /** Get notifications for the authenticated user */
+  async getAll(limit: number = 50) {
+    return api<Notification[]>(`/api/notifications?limit=${limit}`);
   },
 
-  async markRead(id: string): Promise<ApiResponse<void>> {
-    return api.post<void>(`/api/notifications/${id}/read`);
+  /** Mark a single notification as read */
+  async markRead(id: string) {
+    return api(`/api/notifications/${id}/read`, {
+      method: "PATCH",
+    });
   },
 
-  async markAllRead(): Promise<ApiResponse<void>> {
-    return api.post<void>("/api/notifications/read-all");
+  /** Mark all notifications as read */
+  async markAllRead() {
+    return api("/api/notifications/read-all", {
+      method: "POST",
+    });
   },
 };

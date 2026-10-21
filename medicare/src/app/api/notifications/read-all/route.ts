@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -7,10 +7,10 @@ import { prisma } from "@/lib/prisma";
  *
  * Mark all of the authenticated user's notifications as read.
  */
-export async function POST() {
+export async function POST(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
@@ -18,7 +18,7 @@ export async function POST() {
     }
 
     const result = await prisma.notification.updateMany({
-      where: { userId: session.user.id, isRead: false },
+      where: { userId: user.id, isRead: false },
       data: { isRead: true },
     });
 

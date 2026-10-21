@@ -1,298 +1,174 @@
-import React from "react";
-import {
-  View,
-  Text,
-  ScrollView,
-  StyleSheet,
-  TouchableOpacity,
-  Alert,
-} from "react-native";
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Colors } from "../../constants/colors";
 import { Typography } from "../../constants/typography";
-import { Spacing, Radius, MIN_TOUCH_TARGET } from "../../constants/spacing";
+import { Spacing } from "../../constants/spacing";
 import { SafeHeader } from "../../components/SafeHeader";
+import { Card } from "../../components/Card";
+import { useAuth } from "../../context/auth-context";
 
-/**
- * More / Settings Screen
- *
- * Phase 1: Menu list with placeholder actions.
- */
+const MENU_SECTIONS = [
+  {
+    title: "Health",
+    items: [
+      { icon: "medical-outline" as const, label: "My Medicines", route: "/(tabs)/medicines" },
+      { icon: "calendar-outline" as const, label: "Schedule", route: "/(tabs)/schedule" },
+      { icon: "analytics-outline" as const, label: "Progress", route: "/(tabs)/progress" },
+    ],
+  },
+  {
+    title: "Account",
+    items: [
+      { icon: "notifications-outline" as const, label: "Notifications", route: null },
+      { icon: "settings-outline" as const, label: "Settings", route: null },
+      { icon: "help-circle-outline" as const, label: "Help & Support", route: null },
+    ],
+  },
+];
+
 export default function MoreScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { user, logout } = useAuth();
 
-  function handleLogout() {
+  const handleLogout = () => {
     Alert.alert("Log Out", "Are you sure you want to log out?", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Log Out",
         style: "destructive",
-        onPress: () => router.replace("/"),
+        onPress: async () => {
+          await logout();
+          router.replace("/");
+        },
       },
     ]);
-  }
+  };
 
   return (
     <View style={styles.container}>
       <SafeHeader title="More" />
-      <ScrollView
-        contentContainerStyle={{
-          paddingBottom: insets.bottom + Spacing["3xl"],
-        }}
-      >
-        {/* ── Profile Section ── */}
+      <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + Spacing["3xl"] }}>
+        {/* Profile Section */}
         <View style={styles.profileSection}>
           <View style={styles.avatar}>
             <Ionicons name="person" size={32} color={Colors.primary[600]} />
           </View>
           <View>
-            <Text style={styles.profileName}>John Demo</Text>
-            <Text style={styles.profileEmail}>john@example.com</Text>
+            <Text style={styles.profileName}>{user?.name || "User"}</Text>
+            <Text style={styles.profileEmail}>{user?.email || ""}</Text>
             <View style={styles.roleBadge}>
-              <Text style={styles.roleText}>Patient • Demo</Text>
+              <Text style={styles.roleText}>{user?.role || "Patient"}</Text>
             </View>
           </View>
         </View>
 
-        {/* ── Menu Sections ── */}
-        <MenuSection title="Health">
-          <MenuItem
-            icon="people-outline"
-            label="Caregiver Connections"
-            onPress={() => {}}
-          />
-          <MenuItem
-            icon="notifications-outline"
-            label="Notifications"
-            onPress={() => {}}
-          />
-          <MenuItem
-            icon="chatbubbles-outline"
-            label="AI Health Assistant"
-            onPress={() => {}}
-          />
-        </MenuSection>
+        {/* Menu Sections */}
+        {MENU_SECTIONS.map((section) => (
+          <View key={section.title} style={styles.menuSection}>
+            <Text style={styles.menuSectionTitle}>{section.title}</Text>
+            {section.items.map((item) => (
+              <TouchableOpacity
+                key={item.label}
+                style={styles.menuItem}
+                onPress={() => {
+                  if (item.route) router.push(item.route as never);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={item.label}
+              >
+                <Ionicons name={item.icon} size={22} color={Colors.neutral[600]} />
+                <Text style={styles.menuItemText}>{item.label}</Text>
+                <Ionicons name="chevron-forward" size={18} color={Colors.neutral[300]} />
+              </TouchableOpacity>
+            ))}
+          </View>
+        ))}
 
-        <MenuSection title="Account">
-          <MenuItem
-            icon="person-outline"
-            label="Edit Profile"
-            onPress={() => {}}
-          />
-          <MenuItem
-            icon="time-outline"
-            label="Timezone"
-            value="Asia/Kolkata"
-            onPress={() => {}}
-          />
-          <MenuItem
-            icon="shield-checkmark-outline"
-            label="Privacy & Security"
-            onPress={() => {}}
-          />
-        </MenuSection>
-
-        <MenuSection title="App">
-          <MenuItem
-            icon="megaphone-outline"
-            label="Promotions"
-            onPress={() => {}}
-          />
-          <MenuItem
-            icon="help-circle-outline"
-            label="Help & Support"
-            onPress={() => {}}
-          />
-          <MenuItem
-            icon="information-circle-outline"
-            label="About MediCare"
-            value="v1.0.0"
-            onPress={() => {}}
-          />
-        </MenuSection>
-
-        {/* ── Logout ── */}
+        {/* Logout */}
         <TouchableOpacity
-          onPress={handleLogout}
           style={styles.logoutButton}
-          accessible
+          onPress={handleLogout}
           accessibilityRole="button"
           accessibilityLabel="Log out"
         >
-          <Ionicons
-            name="log-out-outline"
-            size={22}
-            color={Colors.destructive[600]}
-          />
+          <Ionicons name="log-out-outline" size={22} color={Colors.status.error} />
           <Text style={styles.logoutText}>Log Out</Text>
         </TouchableOpacity>
+
+        <Text style={styles.version}>MediCare v1.0.0</Text>
       </ScrollView>
     </View>
   );
 }
 
-// ── Menu Section ──
-
-function MenuSection({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <View style={styles.menuSection}>
-      <Text style={styles.menuSectionTitle}>{title}</Text>
-      <View style={styles.menuCard}>{children}</View>
-    </View>
-  );
-}
-
-// ── Menu Item ──
-
-function MenuItem({
-  icon,
-  label,
-  value,
-  onPress,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-  value?: string;
-  onPress: () => void;
-}) {
-  return (
-    <TouchableOpacity
-      onPress={onPress}
-      style={styles.menuItem}
-      accessible
-      accessibilityRole="button"
-      accessibilityLabel={label}
-    >
-      <Ionicons name={icon} size={22} color={Colors.slate[500]} />
-      <Text style={styles.menuItemLabel}>{label}</Text>
-      <View style={styles.menuItemRight}>
-        {value && <Text style={styles.menuItemValue}>{value}</Text>}
-        <Ionicons
-          name="chevron-forward"
-          size={18}
-          color={Colors.slate[300]}
-        />
-      </View>
-    </TouchableOpacity>
-  );
-}
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-
-  // Profile
+  container: { flex: 1, backgroundColor: Colors.background },
   profileSection: {
     flexDirection: "row",
     alignItems: "center",
-    padding: Spacing["2xl"],
-    gap: Spacing.base,
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.lg,
+    gap: Spacing.md,
+    backgroundColor: Colors.surface,
+    marginHorizontal: Spacing.xl,
+    borderRadius: 16,
+    marginBottom: Spacing.lg,
   },
   avatar: {
     width: 64,
     height: 64,
     borderRadius: 32,
     backgroundColor: Colors.primary[50],
-    borderWidth: 2,
-    borderColor: Colors.primary[200],
-    alignItems: "center",
     justifyContent: "center",
+    alignItems: "center",
   },
-  profileName: {
-    ...Typography.heading3,
-    color: Colors.textPrimary,
-  },
-  profileEmail: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
+  profileName: { ...Typography.h3, color: Colors.neutral[900] },
+  profileEmail: { ...Typography.caption, color: Colors.neutral[500] },
   roleBadge: {
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 2,
-    borderRadius: Radius.full,
     alignSelf: "flex-start",
-    marginTop: Spacing.xs,
+    backgroundColor: Colors.primary[50],
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    marginTop: 4,
   },
-  roleText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: Colors.primary[600],
-  },
-
-  // Menu Section
-  menuSection: {
-    paddingHorizontal: Spacing["2xl"],
-    marginBottom: Spacing.lg,
-  },
+  roleText: { ...Typography.caption, color: Colors.primary[700], fontWeight: "600" },
+  menuSection: { marginBottom: Spacing.lg, paddingHorizontal: Spacing.xl },
   menuSectionTitle: {
-    ...Typography.label,
-    color: Colors.textMuted,
+    ...Typography.caption,
+    color: Colors.neutral[400],
+    fontWeight: "700",
     textTransform: "uppercase",
-    letterSpacing: 0.5,
+    letterSpacing: 1,
     marginBottom: Spacing.sm,
-  },
-  menuCard: {
-    backgroundColor: Colors.surface,
-    borderRadius: Radius.xl,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    overflow: "hidden",
   },
   menuItem: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: Spacing.base,
-    paddingHorizontal: Spacing.base,
-    minHeight: MIN_TOUCH_TARGET,
+    paddingVertical: Spacing.md,
+    gap: Spacing.md,
     borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
+    borderBottomColor: Colors.neutral[100],
+    minHeight: 52,
   },
-  menuItemLabel: {
-    ...Typography.body,
-    color: Colors.textPrimary,
-    flex: 1,
-    marginLeft: Spacing.md,
-  },
-  menuItemRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: Spacing.xs,
-  },
-  menuItemValue: {
-    ...Typography.caption,
-    color: Colors.textMuted,
-  },
-
-  // Logout
+  menuItemText: { ...Typography.body, color: Colors.neutral[700], flex: 1 },
   logoutButton: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: Spacing.sm,
-    marginHorizontal: Spacing["2xl"],
-    marginTop: Spacing.base,
-    paddingVertical: Spacing.base,
-    borderRadius: Radius.lg,
-    borderWidth: 1.5,
-    borderColor: Colors.destructive[200],
-    backgroundColor: Colors.destructive[50],
-    minHeight: MIN_TOUCH_TARGET,
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.md,
+    gap: Spacing.md,
+    marginTop: Spacing.md,
+    minHeight: 52,
   },
-  logoutText: {
-    ...Typography.bodyBold,
-    color: Colors.destructive[600],
+  logoutText: { ...Typography.body, color: Colors.status.error, fontWeight: "600" },
+  version: {
+    ...Typography.caption,
+    color: Colors.neutral[300],
+    textAlign: "center",
+    marginTop: Spacing.xl,
   },
 });

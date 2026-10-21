@@ -1,73 +1,72 @@
 import * as SecureStore from "expo-secure-store";
 
-/**
- * MediCare Mobile — Secure Storage Abstraction
- *
- * Uses expo-secure-store for sensitive data (auth tokens).
- * Never stores tokens in AsyncStorage or plain text.
- *
- * Phase 1: Interface is ready. Real token management
- * will be implemented when backend auth is integrated.
- */
+// ──────────────────────────────────────────────
+// Secure Storage Abstraction
+//
+// Uses expo-secure-store for all sensitive data.
+// DO NOT use AsyncStorage for tokens.
+// ──────────────────────────────────────────────
 
-const TOKEN_KEY = "medicare_auth_token";
-const USER_KEY = "medicare_user_data";
+const KEYS = {
+  ACCESS_TOKEN: "medicare_access_token",
+  REFRESH_TOKEN: "medicare_refresh_token",
+  USER: "medicare_user",
+} as const;
 
-// ── Token Management ──
+// ─── Access Token ───
 
-export async function getToken(): Promise<string | null> {
+export async function getAccessToken(): Promise<string | null> {
+  return SecureStore.getItemAsync(KEYS.ACCESS_TOKEN);
+}
+
+export async function setAccessToken(token: string): Promise<void> {
+  await SecureStore.setItemAsync(KEYS.ACCESS_TOKEN, token);
+}
+
+export async function removeAccessToken(): Promise<void> {
+  await SecureStore.deleteItemAsync(KEYS.ACCESS_TOKEN);
+}
+
+// ─── Refresh Token ───
+
+export async function getRefreshToken(): Promise<string | null> {
+  return SecureStore.getItemAsync(KEYS.REFRESH_TOKEN);
+}
+
+export async function setRefreshToken(token: string): Promise<void> {
+  await SecureStore.setItemAsync(KEYS.REFRESH_TOKEN, token);
+}
+
+export async function removeRefreshToken(): Promise<void> {
+  await SecureStore.deleteItemAsync(KEYS.REFRESH_TOKEN);
+}
+
+// ─── User Data ───
+
+export async function getStoredUser(): Promise<Record<string, unknown> | null> {
+  const raw = await SecureStore.getItemAsync(KEYS.USER);
+  if (!raw) return null;
   try {
-    return await SecureStore.getItemAsync(TOKEN_KEY);
+    return JSON.parse(raw);
   } catch {
     return null;
   }
 }
 
-export async function setToken(token: string): Promise<void> {
-  try {
-    await SecureStore.setItemAsync(TOKEN_KEY, token);
-  } catch {
-    console.warn("Failed to store auth token securely");
-  }
-}
-
-export async function removeToken(): Promise<void> {
-  try {
-    await SecureStore.deleteItemAsync(TOKEN_KEY);
-  } catch {
-    console.warn("Failed to remove auth token");
-  }
-}
-
-// ── User Data (non-sensitive session info) ──
-
-export async function getStoredUser(): Promise<string | null> {
-  try {
-    return await SecureStore.getItemAsync(USER_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export async function setStoredUser(userData: string): Promise<void> {
-  try {
-    await SecureStore.setItemAsync(USER_KEY, userData);
-  } catch {
-    console.warn("Failed to store user data");
-  }
+export async function setStoredUser(user: Record<string, unknown>): Promise<void> {
+  await SecureStore.setItemAsync(KEYS.USER, JSON.stringify(user));
 }
 
 export async function removeStoredUser(): Promise<void> {
-  try {
-    await SecureStore.deleteItemAsync(USER_KEY);
-  } catch {
-    console.warn("Failed to remove user data");
-  }
+  await SecureStore.deleteItemAsync(KEYS.USER);
 }
 
-// ── Clear all auth data ──
+// ─── Clear All Auth Data ───
 
 export async function clearAuthData(): Promise<void> {
-  await removeToken();
-  await removeStoredUser();
+  await Promise.all([
+    removeAccessToken(),
+    removeRefreshToken(),
+    removeStoredUser(),
+  ]);
 }

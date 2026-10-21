@@ -1,28 +1,43 @@
-import { api } from "../lib/api";
-import type { ApiResponse, MedicineLog } from "../types";
-
 /**
- * Dose Service — Today's doses and log actions.
+ * MediCare Mobile — Dose Service
  *
- * Renamed from schedule-service.ts to better reflect its purpose:
- * this handles daily dose tracking, not schedule CRUD.
- *
- * Placeholder: Will be connected to the backend in a later mobile phase.
+ * Handles today's schedule and dose actions (taken/snooze/skip).
+ * Uses the authenticated API client with auto-refresh.
  */
+
+import { api } from "../lib/api";
+import type { MedicineLog } from "../types";
+
+/** Allowed snooze durations — matches backend SNOOZE_DURATIONS */
+export const SNOOZE_DURATIONS = [5, 10, 15, 30] as const;
+export type SnoozeDuration = (typeof SNOOZE_DURATIONS)[number];
+
 export const DoseService = {
-  async getTodayDoses(): Promise<ApiResponse<MedicineLog[]>> {
-    return api.get<MedicineLog[]>("/api/medicine-logs/today");
+  /** Get today's dose logs for the authenticated patient */
+  async getTodayDoses() {
+    return api<MedicineLog[]>("/api/medicine-logs/today");
   },
 
-  async markTaken(logId: string): Promise<ApiResponse<MedicineLog>> {
-    return api.post<MedicineLog>(`/api/medicine-logs/${logId}/taken`);
+  /** Mark a dose as taken */
+  async markTaken(logId: string) {
+    return api<MedicineLog>(`/api/medicine-logs/${logId}/taken`, {
+      method: "POST",
+    });
   },
 
-  async snooze(logId: string): Promise<ApiResponse<MedicineLog>> {
-    return api.post<MedicineLog>(`/api/medicine-logs/${logId}/snooze`);
+  /** Snooze a dose for the specified duration */
+  async snooze(logId: string, duration: SnoozeDuration) {
+    return api<MedicineLog>(`/api/medicine-logs/${logId}/snooze`, {
+      method: "POST",
+      body: { duration },
+    });
   },
 
-  async skip(logId: string, reason?: string): Promise<ApiResponse<MedicineLog>> {
-    return api.post<MedicineLog>(`/api/medicine-logs/${logId}/skip`, { reason });
+  /** Skip a dose with an optional reason */
+  async skip(logId: string, reason?: string) {
+    return api<MedicineLog>(`/api/medicine-logs/${logId}/skip`, {
+      method: "POST",
+      body: reason ? { reason } : {},
+    });
   },
 };

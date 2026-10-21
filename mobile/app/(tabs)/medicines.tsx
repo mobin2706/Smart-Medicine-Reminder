@@ -1,192 +1,129 @@
-import React from "react";
-import { View, Text, ScrollView, StyleSheet } from "react-native";
+import { useEffect, useState, useCallback } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  RefreshControl,
+  ActivityIndicator,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Colors } from "../../constants/colors";
 import { Typography } from "../../constants/typography";
-import { Spacing, Radius } from "../../constants/spacing";
-import { Card } from "../../components/Card";
-import { EmptyState } from "../../components/EmptyState";
+import { Spacing } from "../../constants/spacing";
 import { SafeHeader } from "../../components/SafeHeader";
+import { Card } from "../../components/Card";
+import { ErrorState } from "../../components/ErrorState";
+import { EmptyState } from "../../components/EmptyState";
+import { StatusBadge } from "../../components/StatusBadge";
+import { MedicineService } from "../../services/medicine-service";
+import type { Medicine } from "../../types";
 
-/**
- * Medicines List Screen
- *
- * Phase 1: Shows mock medicine cards. CRUD will be added later.
- */
 export default function MedicinesScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const [medicines, setMedicines] = useState<Medicine[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchMedicines = useCallback(async () => {
+    setError(null);
+    const result = await MedicineService.getAll();
+    if (result.success && result.data) {
+      setMedicines(result.data);
+    } else {
+      setError(result.error || "Failed to load medicines.");
+    }
+    setLoading(false);
+    setRefreshing(false);
+  }, []);
+
+  useEffect(() => { fetchMedicines(); }, [fetchMedicines]);
+
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    fetchMedicines();
+  }, [fetchMedicines]);
 
   return (
     <View style={styles.container}>
-      <SafeHeader title="My Medicines (Demo)" rightIcon="add-circle-outline" onRightPress={() => {}} />
+      <SafeHeader
+        title="My Medicines"
+        rightIcon="add-circle-outline"
+        onRightPress={() => router.push("/medicine/add")}
+      />
       <ScrollView
-        contentContainerStyle={{
-          paddingBottom: insets.bottom + Spacing["3xl"],
-          paddingHorizontal: Spacing["2xl"],
-          paddingTop: Spacing.base,
-        }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + Spacing["3xl"] }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        {MOCK_MEDICINES.map((med) => (
-          <Card key={med.id} style={styles.medicineCard}>
-            <View style={styles.medicineRow}>
-              <View style={[styles.typeIcon, { backgroundColor: med.iconBg }]}>
-                <Ionicons name={med.icon} size={24} color={med.iconColor} />
-              </View>
-              <View style={styles.medicineInfo}>
-                <Text style={styles.medicineName}>{med.name}</Text>
-                <Text style={styles.medicineMeta}>
-                  {med.type} • {med.dosage}
-                </Text>
-                <Text style={styles.medicineFreq}>{med.frequency}</Text>
-              </View>
-              <View
-                style={[
-                  styles.statusDot,
-                  {
-                    backgroundColor: med.active
-                      ? Colors.success[500]
-                      : Colors.slate[300],
-                  },
-                ]}
-              />
-            </View>
-            {med.instructions && (
-              <View style={styles.instructionsRow}>
-                <Ionicons
-                  name="information-circle-outline"
-                  size={16}
-                  color={Colors.textMuted}
+        {loading ? (
+          <ActivityIndicator size="large" color={Colors.primary[600]} style={{ marginTop: 60 }} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={fetchMedicines} />
+        ) : medicines.length === 0 ? (
+          <EmptyState
+            icon="medical-outline"
+            title="No medicines added yet"
+            message="Tap + to add your first medicine."
+          />
+        ) : (
+          medicines.map((med) => (
+            <TouchableOpacity
+              key={med.id}
+              onPress={() => router.push(`/medicine/${med.id}`)}
+              accessibilityRole="button"
+              accessibilityLabel={`View ${med.name}`}
+            >
+              <Card style={styles.medicineCard}>
+                <View style={styles.medIcon}>
+                  <Ionicons name="medical" size={24} color={Colors.primary[600]} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.medName}>{med.name}</Text>
+                  <Text style={styles.medInfo}>
+                    {med.dosage} • {med.type} • {med.frequency}
+                  </Text>
+                  {med.schedules && med.schedules.length > 0 && (
+                    <Text style={styles.medSchedule}>
+                      ⏰ {med.schedules.map((s) => s.reminderTime).join(", ")}
+                    </Text>
+                  )}
+                </View>
+                <StatusBadge
+                  label={med.isActive ? "Active" : "Paused"}
+                  variant={med.isActive ? "success" : "neutral"}
                 />
-                <Text style={styles.instructionsText}>{med.instructions}</Text>
-              </View>
-            )}
-          </Card>
-        ))}
+              </Card>
+            </TouchableOpacity>
+          ))
+        )}
       </ScrollView>
     </View>
   );
 }
 
-// ── Mock Data ──
-
-const MOCK_MEDICINES = [
-  {
-    id: "1",
-    name: "Metformin 500mg",
-    type: "Tablet",
-    dosage: "1 tablet",
-    frequency: "Twice daily",
-    instructions: "Take after meals with water",
-    active: true,
-    icon: "tablet-portrait-outline" as const,
-    iconBg: Colors.primary[50],
-    iconColor: Colors.primary[600],
-  },
-  {
-    id: "2",
-    name: "Lisinopril 10mg",
-    type: "Tablet",
-    dosage: "1 tablet",
-    frequency: "Once daily",
-    instructions: "Take in the morning",
-    active: true,
-    icon: "tablet-portrait-outline" as const,
-    iconBg: Colors.secondary[50],
-    iconColor: Colors.secondary[600],
-  },
-  {
-    id: "3",
-    name: "Aspirin 81mg",
-    type: "Tablet",
-    dosage: "1 tablet",
-    frequency: "Once daily",
-    instructions: null,
-    active: true,
-    icon: "tablet-portrait-outline" as const,
-    iconBg: Colors.warning[50],
-    iconColor: Colors.warning[600],
-  },
-  {
-    id: "4",
-    name: "Vitamin D3",
-    type: "Capsule",
-    dosage: "1 capsule",
-    frequency: "Once daily",
-    instructions: "Take with lunch",
-    active: true,
-    icon: "ellipse-outline" as const,
-    iconBg: Colors.success[50],
-    iconColor: Colors.success[600],
-  },
-  {
-    id: "5",
-    name: "Atorvastatin 20mg",
-    type: "Tablet",
-    dosage: "1 tablet",
-    frequency: "Once daily (evening)",
-    instructions: "Take before bed",
-    active: true,
-    icon: "tablet-portrait-outline" as const,
-    iconBg: Colors.destructive[50],
-    iconColor: Colors.destructive[600],
-  },
-];
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
   medicineCard: {
-    marginBottom: Spacing.md,
-  },
-  medicineRow: {
     flexDirection: "row",
     alignItems: "center",
+    marginHorizontal: Spacing.xl,
+    marginBottom: Spacing.sm,
+    gap: Spacing.md,
   },
-  typeIcon: {
+  medIcon: {
     width: 48,
     height: 48,
-    borderRadius: 14,
-    alignItems: "center",
+    borderRadius: 12,
+    backgroundColor: Colors.primary[50],
     justifyContent: "center",
-    marginRight: Spacing.md,
-  },
-  medicineInfo: {
-    flex: 1,
-  },
-  medicineName: {
-    ...Typography.bodyBold,
-    color: Colors.textPrimary,
-  },
-  medicineMeta: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  medicineFreq: {
-    ...Typography.caption,
-    color: Colors.textMuted,
-    marginTop: 2,
-  },
-  statusDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  instructionsRow: {
-    flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    marginTop: Spacing.md,
-    paddingTop: Spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
   },
-  instructionsText: {
-    ...Typography.caption,
-    color: Colors.textMuted,
-    flex: 1,
-  },
+  medName: { ...Typography.bodyLarge, color: Colors.neutral[900], fontWeight: "600" },
+  medInfo: { ...Typography.caption, color: Colors.neutral[500] },
+  medSchedule: { ...Typography.caption, color: Colors.primary[500], marginTop: 2 },
 });

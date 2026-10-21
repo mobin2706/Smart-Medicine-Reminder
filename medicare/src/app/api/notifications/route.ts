@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -10,8 +10,8 @@ import { prisma } from "@/lib/prisma";
  */
 export async function GET(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
@@ -23,12 +23,12 @@ export async function GET(request: Request) {
 
     const [notifications, unreadCount] = await Promise.all([
       prisma.notification.findMany({
-        where: { userId: session.user.id },
+        where: { userId: user.id },
         orderBy: { createdAt: "desc" },
         take: Math.min(limit, 100),
       }),
       prisma.notification.count({
-        where: { userId: session.user.id, isRead: false },
+        where: { userId: user.id, isRead: false },
       }),
     ]);
 

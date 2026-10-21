@@ -1,12 +1,13 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
   View,
   Text,
+  StyleSheet,
   ScrollView,
+  TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
-  StyleSheet,
-  TouchableOpacity,
+  Alert,
 } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,147 +17,125 @@ import { Typography } from "../constants/typography";
 import { Spacing } from "../constants/spacing";
 import { TextInput } from "../components/TextInput";
 import { PrimaryButton } from "../components/PrimaryButton";
+import { useAuth } from "../context/auth-context";
 
 /**
- * Login Screen
- *
- * Email + Password form with visibility toggle.
- *
- * Phase 1 — DEMO ONLY:
- * - Does NOT call the backend
- * - Does NOT create a real session
- * - Does NOT store any auth token
- * - Just navigates to the Patient demo tabs for UI testing
- *
- * Real authentication will be implemented in Mobile Phase 2
- * when a mobile-compatible auth endpoint is added to the backend.
+ * Login Screen — Real authentication against the MediCare backend.
  */
 export default function LoginScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { login } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [errors, setErrors] = useState<{ email?: string; password?: string }>(
-    {}
-  );
+  const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  function validate(): boolean {
-    const newErrors: typeof errors = {};
-    if (!email.trim()) newErrors.email = "Email is required";
-    else if (!email.includes("@")) newErrors.email = "Enter a valid email";
-    if (!password) newErrors.password = "Password is required";
-    else if (password.length < 6)
-      newErrors.password = "Password must be at least 6 characters";
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  }
+  const handleLogin = async () => {
+    setError(null);
 
-  async function handleLogin() {
-    if (!validate()) return;
-    setLoading(true);
+    if (!email.trim()) {
+      setError("Please enter your email.");
+      return;
+    }
+    if (!password) {
+      setError("Please enter your password.");
+      return;
+    }
 
-    // Phase 1 — DEMO ONLY: No real authentication.
-    // No token is stored. No API call is made.
-    // This simply navigates to the patient demo view after a short delay.
-    setTimeout(() => {
-      setLoading(false);
-      router.replace("/(tabs)");
-    }, 800);
-  }
+    setIsSubmitting(true);
+    const err = await login({ email: email.trim(), password });
+    setIsSubmitting(false);
+
+    if (err) {
+      setError(err);
+    }
+    // On success, AuthContext handles navigation
+  };
 
   return (
     <KeyboardAvoidingView
-      style={styles.flex}
+      style={{ flex: 1 }}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
     >
       <ScrollView
-        contentContainerStyle={[
-          styles.container,
-          {
-            paddingTop: insets.top + Spacing["3xl"],
-            paddingBottom: insets.bottom + Spacing.xl,
-          },
-        ]}
+        style={[styles.container, { paddingTop: insets.top }]}
+        contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
-        {/* Back button */}
+        {/* Back Button */}
         <TouchableOpacity
-          onPress={() => router.back()}
           style={styles.backButton}
-          accessible
-          accessibilityRole="button"
+          onPress={() => router.back()}
           accessibilityLabel="Go back"
+          accessibilityRole="button"
         >
-          <Ionicons
-            name="chevron-back"
-            size={26}
-            color={Colors.textPrimary}
-          />
+          <Ionicons name="arrow-back" size={24} color={Colors.neutral[700]} />
         </TouchableOpacity>
 
         {/* Header */}
         <View style={styles.header}>
-          <View style={styles.iconCircle}>
-            <Ionicons name="medical" size={32} color={Colors.primary[600]} />
-          </View>
           <Text style={styles.title}>Welcome Back</Text>
-          <Text style={styles.subtitle}>
-            Log in to manage your medicines
-          </Text>
+          <Text style={styles.subtitle}>Log in to your MediCare account</Text>
         </View>
 
-        {/* Demo Notice */}
-        <View style={styles.demoBanner}>
-          <Ionicons
-            name="information-circle"
-            size={18}
-            color={Colors.primary[600]}
-          />
-          <Text style={styles.demoBannerText}>
-            Demo mode — login is for UI testing only.
-          </Text>
-        </View>
+        {/* Error */}
+        {error && (
+          <View style={styles.errorContainer}>
+            <Ionicons name="alert-circle" size={20} color={Colors.status.error} />
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        )}
 
         {/* Form */}
         <View style={styles.form}>
           <TextInput
-            label="Email Address"
-            icon="mail-outline"
+            label="Email"
+            placeholder="your@email.com"
             value={email}
-            onChangeText={setEmail}
-            placeholder="you@example.com"
+            onChangeText={(t) => { setEmail(t); setError(null); }}
             keyboardType="email-address"
+            autoCapitalize="none"
             autoComplete="email"
-            error={errors.email}
           />
-          <TextInput
-            label="Password"
-            icon="lock-closed-outline"
-            value={password}
-            onChangeText={setPassword}
-            placeholder="Enter your password"
-            isPassword
-            error={errors.password}
-          />
-          <PrimaryButton
-            title="Log In"
-            onPress={handleLogin}
-            loading={loading}
-            style={styles.submitButton}
-          />
+          <View>
+            <TextInput
+              label="Password"
+              placeholder="Enter your password"
+              value={password}
+              onChangeText={(t) => { setPassword(t); setError(null); }}
+              secureTextEntry={!showPassword}
+              autoComplete="password"
+            />
+            <TouchableOpacity
+              style={styles.eyeButton}
+              onPress={() => setShowPassword(!showPassword)}
+              accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+            >
+              <Ionicons
+                name={showPassword ? "eye-off-outline" : "eye-outline"}
+                size={22}
+                color={Colors.neutral[400]}
+              />
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* Footer */}
+        {/* Submit */}
+        <PrimaryButton
+          title={isSubmitting ? "Logging in..." : "Log In"}
+          onPress={handleLogin}
+          disabled={isSubmitting}
+        />
+
+        {/* Sign up link */}
         <View style={styles.footer}>
-          <Text style={styles.footerText}>Don't have an account? </Text>
-          <Text
-            style={styles.footerLink}
-            onPress={() => router.replace("/signup")}
-          >
-            Sign Up
-          </Text>
+          <Text style={styles.footerText}>Don&apos;t have an account? </Text>
+          <TouchableOpacity onPress={() => router.replace("/signup")}>
+            <Text style={styles.footerLink}>Sign Up</Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -164,80 +143,73 @@ export default function LoginScreen() {
 }
 
 const styles = StyleSheet.create({
-  flex: {
+  container: {
     flex: 1,
     backgroundColor: Colors.background,
   },
-  container: {
-    flexGrow: 1,
-    paddingHorizontal: Spacing["2xl"],
+  content: {
+    paddingHorizontal: Spacing.xl,
+    paddingBottom: Spacing["3xl"],
   },
   backButton: {
     width: 48,
     height: 48,
-    alignItems: "center",
     justifyContent: "center",
-    marginBottom: Spacing.base,
+    alignItems: "center",
+    marginBottom: Spacing.md,
   },
   header: {
-    alignItems: "center",
-    marginBottom: Spacing["3xl"],
-  },
-  iconCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: Colors.primary[50],
-    borderWidth: 2,
-    borderColor: Colors.primary[200],
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: Spacing.base,
+    marginBottom: Spacing.xl,
   },
   title: {
-    ...Typography.heading1,
-    color: Colors.textPrimary,
+    ...Typography.h1,
+    color: Colors.neutral[900],
     marginBottom: Spacing.xs,
   },
   subtitle: {
     ...Typography.body,
-    color: Colors.textSecondary,
-    textAlign: "center",
+    color: Colors.neutral[500],
   },
-  demoBanner: {
+  errorContainer: {
     flexDirection: "row",
     alignItems: "center",
+    backgroundColor: Colors.status.error + "15",
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: 8,
+    marginBottom: Spacing.md,
     gap: Spacing.sm,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: Spacing.base,
-    paddingVertical: Spacing.md,
-    borderRadius: 12,
-    marginBottom: Spacing.xl,
   },
-  demoBannerText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: Colors.primary[700],
+  errorText: {
+    ...Typography.body,
+    color: Colors.status.error,
     flex: 1,
   },
   form: {
-    flex: 1,
+    gap: Spacing.md,
+    marginBottom: Spacing.xl,
   },
-  submitButton: {
-    marginTop: Spacing.base,
+  eyeButton: {
+    position: "absolute",
+    right: 12,
+    bottom: 12,
+    width: 36,
+    height: 36,
+    justifyContent: "center",
+    alignItems: "center",
   },
   footer: {
     flexDirection: "row",
     justifyContent: "center",
-    marginTop: Spacing["2xl"],
-    paddingVertical: Spacing.base,
+    marginTop: Spacing.xl,
   },
   footerText: {
     ...Typography.body,
-    color: Colors.textSecondary,
+    color: Colors.neutral[500],
   },
   footerLink: {
-    ...Typography.bodyBold,
+    ...Typography.body,
     color: Colors.primary[600],
+    fontWeight: "600",
   },
 });

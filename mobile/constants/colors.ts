@@ -98,4 +98,27 @@ export const Colors = {
   textMuted: "#94a3b8", // slate-400
   border: "#e2e8f0", // slate-200
   borderFocused: "#2563eb", // primary-600
+
+  // ── Aliases (used by Phase 2 screens) ──
+  // "neutral" maps to "slate" palette
+  neutral: {
+    50: "#f8fafc",
+    100: "#f1f5f9",
+    200: "#e2e8f0",
+    300: "#cbd5e1",
+    400: "#94a3b8",
+    500: "#64748b",
+    600: "#475569",
+    700: "#334155",
+    800: "#1e293b",
+    900: "#0f172a",
+  },
+
+  // "status" groups semantic status colors
+  status: {
+    success: "#22c55e", // success-500
+    warning: "#f59e0b", // warning-500
+    error: "#ef4444",   // destructive-500
+    info: "#3b82f6",    // primary-500
+  },
 } as const;

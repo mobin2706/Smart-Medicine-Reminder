@@ -1,28 +1,48 @@
-import { api } from "../lib/api";
-import type { ApiResponse, Medicine } from "../types";
-
 /**
- * Medicine Service — CRUD operations for medicines.
- * Placeholder: Will be implemented in a later mobile phase.
+ * MediCare Mobile — Medicine Service
+ *
+ * Real CRUD operations against the MediCare backend.
+ * Uses the authenticated API client with auto-refresh.
  */
+
+import { api } from "../lib/api";
+import type { Medicine, MedicineCreatePayload, MedicineUpdatePayload } from "../types";
+
 export const MedicineService = {
-  async getAll(): Promise<ApiResponse<Medicine[]>> {
-    return api.get<Medicine[]>("/api/medicines");
+  /** Get all medicines for the authenticated patient */
+  async getAll(filter?: string, search?: string) {
+    const params = new URLSearchParams();
+    if (filter && filter !== "all") params.set("filter", filter);
+    if (search) params.set("search", search);
+    const qs = params.toString();
+    return api<Medicine[]>(`/api/medicines${qs ? `?${qs}` : ""}`);
   },
 
-  async getById(id: string): Promise<ApiResponse<Medicine>> {
-    return api.get<Medicine>(`/api/medicines/${id}`);
+  /** Get a single medicine by ID */
+  async getById(id: string) {
+    return api<Medicine>(`/api/medicines/${id}`);
   },
 
-  async create(data: Partial<Medicine>): Promise<ApiResponse<Medicine>> {
-    return api.post<Medicine>("/api/medicines", data);
+  /** Create a new medicine with schedules */
+  async create(payload: MedicineCreatePayload) {
+    return api<Medicine>("/api/medicines", {
+      method: "POST",
+      body: payload,
+    });
   },
 
-  async update(id: string, data: Partial<Medicine>): Promise<ApiResponse<Medicine>> {
-    return api.patch<Medicine>(`/api/medicines/${id}`, data);
+  /** Update a medicine */
+  async update(id: string, payload: MedicineUpdatePayload) {
+    return api<Medicine>(`/api/medicines/${id}`, {
+      method: "PATCH",
+      body: payload,
+    });
   },
 
-  async remove(id: string): Promise<ApiResponse<void>> {
-    return api.del<void>(`/api/medicines/${id}`);
+  /** Delete a medicine (cascades to schedules and logs) */
+  async delete(id: string) {
+    return api(`/api/medicines/${id}`, {
+      method: "DELETE",
+    });
   },
 };

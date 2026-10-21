@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 
 interface RouteParams {
@@ -10,8 +10,8 @@ interface RouteParams {
 
 export async function GET(request: Request, { params }: RouteParams) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
@@ -24,7 +24,7 @@ export async function GET(request: Request, { params }: RouteParams) {
     const medicine = await prisma.medicine.findFirst({
       where: {
         id,
-        userId: session.user.id,
+        userId: user.id,
       },
       include: {
         schedules: {
@@ -54,15 +54,15 @@ export async function GET(request: Request, { params }: RouteParams) {
 
 export async function PATCH(request: Request, { params }: RouteParams) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
       );
     }
 
-    if (session.user.role !== "PATIENT") {
+    if (user.role !== "PATIENT") {
       return NextResponse.json(
         { success: false, error: "Only patients can update medicines" },
         { status: 403 }
@@ -73,7 +73,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
 
     // Verify ownership
     const existing = await prisma.medicine.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, userId: user.id },
     });
 
     if (!existing) {
@@ -201,15 +201,15 @@ export async function PATCH(request: Request, { params }: RouteParams) {
 
 export async function DELETE(request: Request, { params }: RouteParams) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
       );
     }
 
-    if (session.user.role !== "PATIENT") {
+    if (user.role !== "PATIENT") {
       return NextResponse.json(
         { success: false, error: "Only patients can delete medicines" },
         { status: 403 }
@@ -220,7 +220,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
 
     // Verify ownership
     const existing = await prisma.medicine.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, userId: user.id },
     });
 
     if (!existing) {

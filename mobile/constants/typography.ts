@@ -50,10 +50,30 @@ export const Typography = {
     fontWeight: "700" as const,
     lineHeight: 28,
   },
+  h1: {
+    fontSize: 32,
+    fontWeight: "800" as const,
+    lineHeight: 40,
+  },
+  h2: {
+    fontSize: 24,
+    fontWeight: "700" as const,
+    lineHeight: 32,
+  },
+  h3: {
+    fontSize: 20,
+    fontWeight: "700" as const,
+    lineHeight: 28,
+  },
   body: {
     fontSize: 16,
     fontWeight: "400" as const,
     lineHeight: 24,
+  },
+  bodyLarge: {
+    fontSize: 18,
+    fontWeight: "400" as const,
+    lineHeight: 26,
   },
   bodyBold: {
     fontSize: 16,

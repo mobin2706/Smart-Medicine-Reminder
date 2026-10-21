@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 import { isValidTransition, isFinalState } from "@/lib/reminder-constants";
 
@@ -14,8 +14,8 @@ interface RouteParams {
  */
 export async function POST(request: Request, { params }: RouteParams) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json(
         { success: false, error: "Unauthorized" },
         { status: 401 }
@@ -43,7 +43,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       },
     });
 
-    if (!log || log.medicine.userId !== session.user.id) {
+    if (!log || log.medicine.userId !== user.id) {
       return NextResponse.json(
         { success: false, error: "Medicine log not found" },
         { status: 404 }
