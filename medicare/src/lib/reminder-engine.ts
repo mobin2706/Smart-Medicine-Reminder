@@ -14,6 +14,7 @@ import {
   SCHEDULE_LOOKBACK_MINUTES,
   NOTIFICATION_EVENTS,
 } from "@/lib/reminder-constants";
+import { queuePushDeliveries } from "@/lib/push-service";
 
 // ─── Types ───
 
@@ -27,6 +28,7 @@ export interface ProcessingSummary {
   missedLogs: number;
   notificationsCreated: number;
   caregiverAlertsCreated: number;
+  pushDeliveriesQueued: number;
   errors: string[];
 }
 
@@ -43,6 +45,7 @@ export async function processReminders(): Promise<ProcessingSummary> {
     missedLogs: 0,
     notificationsCreated: 0,
     caregiverAlertsCreated: 0,
+    pushDeliveriesQueued: 0,
     errors: [],
   };
 
@@ -124,7 +127,8 @@ async function reconcileDueOccurrences(
           medicine.user.id,
           medicine.name,
           medicine.dosage,
-          schedule.reminderTime
+          schedule.reminderTime,
+          summary
         );
 
         if (created) {
@@ -184,7 +188,8 @@ async function processExpiredSnoozes(
         eventKey,
         "MEDICINE_REMINDER",
         "Snoozed Reminder",
-        `Time to take ${log.medicine.name} (${log.medicine.dosage}). Your snooze has expired.`
+        `Time to take ${log.medicine.name} (${log.medicine.dosage}). Your snooze has expired.`,
+        summary
       );
 
       summary.snoozesProcessed++;
@@ -234,7 +239,8 @@ async function processExpiredDoses(summary: ProcessingSummary): Promise<void> {
         NOTIFICATION_EVENTS.MISSED_NOTIFICATION,
         "MISSED_MEDICINE",
         "Missed Medicine",
-        `You missed ${log.medicine.name} (${log.medicine.dosage}) scheduled for ${formatTimeFromDate(log.scheduledTime, log.medicine.userId)}.`
+        `You missed ${log.medicine.name} (${log.medicine.dosage}) scheduled for ${formatTimeFromDate(log.scheduledTime, log.medicine.userId)}.`,
+        summary
       );
 
       summary.missedLogs++;
@@ -368,7 +374,8 @@ async function createLogIfNotExists(
   userId: string,
   medicineName: string,
   dosage: string,
-  reminderTimeStr: string
+  reminderTimeStr: string,
+  summary?: ProcessingSummary
 ): Promise<boolean> {
   try {
     // Check if already exists first (faster than catching unique constraint)
@@ -399,7 +406,8 @@ async function createLogIfNotExists(
       NOTIFICATION_EVENTS.INITIAL_REMINDER,
       "MEDICINE_REMINDER",
       "Medicine Reminder",
-      `Time to take ${medicineName} (${dosage}) — scheduled for ${formatTimeStr(reminderTimeStr)}.`
+      `Time to take ${medicineName} (${dosage}) — scheduled for ${formatTimeStr(reminderTimeStr)}.`,
+      summary
     );
 
     return true;
@@ -426,7 +434,8 @@ async function createNotificationIfNotExists(
   eventKey: string,
   type: "MEDICINE_REMINDER" | "MISSED_MEDICINE" | "CAREGIVER_ALERT",
   title: string,
-  message: string
+  message: string,
+  summary?: ProcessingSummary
 ): Promise<boolean> {
   try {
     // Use the new 3-field unique: (userId, medicineLogId, eventKey)
@@ -442,7 +451,7 @@ async function createNotificationIfNotExists(
 
     if (existing) return false;
 
-    await prisma.notification.create({
+    const notification = await prisma.notification.create({
       data: {
         userId,
         type,
@@ -453,6 +462,20 @@ async function createNotificationIfNotExists(
         isRead: false,
       },
     });
+
+    // ─── Phase 3: Queue push deliveries (best effort) ───
+    // Only for medication-related notifications to patients
+    if (type === "MEDICINE_REMINDER" || type === "MISSED_MEDICINE") {
+      try {
+        const queued = await queuePushDeliveries(notification.id, userId);
+        if (summary) {
+          summary.pushDeliveriesQueued += queued;
+        }
+      } catch (pushError) {
+        // Push queuing failure must not block the reminder engine
+        // The notification is already created — push can be retried
+      }
+    }
 
     return true;
   } catch (error: unknown) {

@@ -21,7 +21,7 @@ const MENU_SECTIONS = [
   {
     title: "Account",
     items: [
-      { icon: "notifications-outline" as const, label: "Notifications", route: null },
+      { icon: "notifications-outline" as const, label: "Notifications", route: "/notifications" },
       { icon: "settings-outline" as const, label: "Settings", route: null },
       { icon: "help-circle-outline" as const, label: "Help & Support", route: null },
     ],

@@ -9,3 +9,8 @@ node_modules/
 dist/
 .expo/
 *.pem
+
+# Firebase / FCM credentials (Phase 3)
+google-services.json
+GoogleService-Info.plist
+**/service-account*.json

@@ -56,6 +56,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // ─── Logout ───
   const logout = useCallback(async () => {
+    // Best-effort: deactivate push token before revoking auth
+    try {
+      const { getExpoPushToken, deactivateTokenOnBackend } = await import(
+        "../services/push-notification-service"
+      );
+      const token = await getExpoPushToken();
+      if (token) {
+        await deactivateTokenOnBackend(token);
+      }
+    } catch {
+      // Best effort — don't block logout
+    }
+
     // Best-effort server-side revocation
     const refreshToken = await getRefreshToken();
     if (refreshToken) {

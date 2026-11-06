@@ -75,6 +75,7 @@ model User {
   caregiverConnections  CaregiverConnection[] @relation("CaregiverUser")
   patientConnections    CaregiverConnection[] @relation("PatientUser")
   mobileRefreshTokens   MobileRefreshToken[]
+  mobilePushTokens      MobilePushToken[]
 
   @@index([email])
   @@index([role])
@@ -178,8 +179,9 @@ model Notification {
   createdAt      DateTime         @default(now())
 
   // Relations
-  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  medicineLog MedicineLog? @relation(fields: [medicineLogId], references: [id], onDelete: SetNull)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medicineLog    MedicineLog?    @relation(fields: [medicineLogId], references: [id], onDelete: SetNull)
+  pushDeliveries PushDelivery[]
 
   @@unique([userId, medicineLogId, eventKey])
   @@index([userId])
@@ -224,4 +226,51 @@ model MobileRefreshToken {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+// ──────────────────────────────────────────────
+// MOBILE PUSH NOTIFICATIONS (Phase 3)
+// ──────────────────────────────────────────────
+
+model MobilePushToken {
+  id             String    @id @default(cuid())
+  userId         String
+  expoPushToken  String    @unique
+  platform       String    @default("android") // "android" | "ios"
+  isActive       Boolean   @default(true)
+  lastSeenAt     DateTime  @default(now())
+  disabledAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Relations
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushDeliveries PushDelivery[]
+
+  @@index([userId])
+  @@index([isActive])
+}
+
+model PushDelivery {
+  id                 String    @id @default(cuid())
+  notificationId     String
+  mobilePushTokenId  String
+  status             String    @default("PENDING") // PENDING | SENT | DELIVERED | FAILED | INVALID_TOKEN
+  attempts           Int       @default(0)
+  lastAttemptAt      DateTime?
+  nextRetryAt        DateTime?
+  expoTicketId       String?
+  expoReceiptStatus  String?   // "ok" | "error"
+  expoErrorCode      String?   // "DeviceNotRegistered" | "MessageTooBig" | etc.
+  expoErrorMessage   String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  // Relations
+  notification      Notification    @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  mobilePushToken   MobilePushToken @relation(fields: [mobilePushTokenId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, mobilePushTokenId])
+  @@index([status])
+  @@index([nextRetryAt])
 }
