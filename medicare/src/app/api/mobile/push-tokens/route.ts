@@ -2,13 +2,18 @@ import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
 import { prisma } from "@/lib/prisma";
 import { Expo } from "expo-server-sdk";
+import { transferTokenOwnership } from "@/lib/push-service";
 
 /**
  * POST /api/mobile/push-tokens
  *
  * Register an Expo push token for the authenticated user.
- * Idempotent: if the token already exists for this user, update lastSeenAt.
- * If the token exists for a different user, reassign it (device changed accounts).
+ *
+ * Account switching safety:
+ * - If the token already exists for a DIFFERENT user, atomically transfers ownership
+ *   and cancels all pending deliveries for the previous owner.
+ * - If the token already exists for THIS user, updates lastSeenAt.
+ * - Uses transactional ownership transfer to prevent race conditions.
  *
  * Body: { expoPushToken: string, platform?: "android" | "ios" }
  */
@@ -52,25 +57,12 @@ export async function POST(request: Request) {
     // Validate platform
     const validPlatform = platform === "ios" ? "ios" : "android";
 
-    // Upsert: create or update the token registration
-    // Uses the unique expoPushToken constraint
-    await prisma.mobilePushToken.upsert({
-      where: { expoPushToken },
-      update: {
-        userId: user.id, // Reassign if device switched accounts
-        platform: validPlatform,
-        isActive: true,
-        lastSeenAt: new Date(),
-        disabledAt: null, // Re-enable if previously disabled
-      },
-      create: {
-        userId: user.id,
-        expoPushToken,
-        platform: validPlatform,
-        isActive: true,
-        lastSeenAt: new Date(),
-      },
-    });
+    // Use transactional ownership transfer for account switching safety.
+    // This atomically:
+    // 1. Cancels pending deliveries for the previous owner (if different)
+    // 2. Reassigns the token to the new owner
+    // 3. Does NOT deactivate tokens belonging to the same user on other devices
+    await transferTokenOwnership(expoPushToken, user.id, validPlatform);
 
     return NextResponse.json({
       success: true,
@@ -90,6 +82,9 @@ export async function POST(request: Request) {
  *
  * Deactivate the authenticated user's push token on this device.
  * Used during logout to stop notifications for the previous account.
+ *
+ * Also cancels any pending deliveries for this token to prevent
+ * them from being sent after the user logs out.
  *
  * Body: { expoPushToken: string }
  */
@@ -113,17 +108,38 @@ export async function DELETE(request: Request) {
       );
     }
 
-    // Only deactivate if the token belongs to this user
-    await prisma.mobilePushToken.updateMany({
+    // Find the token (ownership check: must belong to this user)
+    const token = await prisma.mobilePushToken.findFirst({
       where: {
         expoPushToken,
-        userId: user.id, // Ownership check
+        userId: user.id,
       },
-      data: {
-        isActive: false,
-        disabledAt: new Date(),
-      },
+      select: { id: true },
     });
+
+    if (token) {
+      // Use a transaction to deactivate token and cancel pending deliveries
+      await prisma.$transaction([
+        prisma.mobilePushToken.update({
+          where: { id: token.id },
+          data: {
+            isActive: false,
+            disabledAt: new Date(),
+          },
+        }),
+        prisma.pushDelivery.updateMany({
+          where: {
+            mobilePushTokenId: token.id,
+            status: { in: ["PENDING", "PROCESSING"] },
+          },
+          data: {
+            status: "FAILED",
+            claimedAt: null,
+            expoErrorMessage: "Token deactivated on logout",
+          },
+        }),
+      ]);
+    }
 
     return NextResponse.json({
       success: true,

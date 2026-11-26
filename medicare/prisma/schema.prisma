@@ -255,10 +255,12 @@ model PushDelivery {
   id                 String    @id @default(cuid())
   notificationId     String
   mobilePushTokenId  String
-  status             String    @default("PENDING") // PENDING | SENT | DELIVERED | FAILED | INVALID_TOKEN
+  status             String    @default("PENDING") // PENDING | PROCESSING | SENT | PROVIDER_ACCEPTED | FAILED | INVALID_TOKEN
   attempts           Int       @default(0)
   lastAttemptAt      DateTime?
   nextRetryAt        DateTime?
+  claimedAt          DateTime? // Processing lease timestamp for atomic claiming
+  receiptCheckedAt   DateTime? // Last receipt check timestamp to avoid rechecking
   expoTicketId       String?
   expoReceiptStatus  String?   // "ok" | "error"
   expoErrorCode      String?   // "DeviceNotRegistered" | "MessageTooBig" | etc.
@@ -273,4 +275,5 @@ model PushDelivery {
   @@unique([notificationId, mobilePushTokenId])
   @@index([status])
   @@index([nextRetryAt])
+  @@index([claimedAt])
 }
