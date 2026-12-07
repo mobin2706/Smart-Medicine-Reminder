@@ -260,7 +260,8 @@ model PushDelivery {
   lastAttemptAt      DateTime?
   nextRetryAt        DateTime?
   claimedAt          DateTime? // Processing lease timestamp for atomic claiming
-  receiptCheckedAt   DateTime? // Last receipt check timestamp to avoid rechecking
+  receiptCheckedAt   DateTime? // Last receipt check timestamp to avoid premature/repeated checks
+  receiptAttempts    Int       @default(0) // Bounded count of Expo receipt check attempts
   expoTicketId       String?
   expoReceiptStatus  String?   // "ok" | "error"
   expoErrorCode      String?   // "DeviceNotRegistered" | "MessageTooBig" | etc.

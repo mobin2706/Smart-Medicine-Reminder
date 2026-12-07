@@ -4,12 +4,13 @@
  * Server-side Expo Push Service integration.
  * Handles:
  * - Queuing push deliveries for existing Notification records
- * - Atomic claiming to prevent duplicate sends from concurrent cron
- * - Sending push messages via Expo Push API
- * - Processing push receipts (with correct 15-minute delay)
+ * - Atomic claiming (FOR UPDATE SKIP LOCKED + lease) to prevent duplicate sends
+ * - Lease recovery for abandoned PROCESSING deliveries
+ * - Queue reconciliation for missed PushDelivery records
+ * - Sending push messages via Expo Push API (outside DB transactions)
+ * - Processing push receipts (15-minute delay, bounded retries, accurate statuses)
  * - Disabling invalid/unregistered tokens
- * - Queue reconciliation for missed deliveries
- * - Account switching safety
+ * - Transactional account switching ownership transfer & delivery cancellation
  *
  * PRIVACY: Push payloads contain generic content only.
  * No medication names, dosages, or health data in push bodies.
@@ -19,7 +20,7 @@
  * - PROCESSING: Claimed by a dispatcher (lease-based)
  * - SENT: Successfully submitted to Expo and a ticket was received
  * - PROVIDER_ACCEPTED: A successful provider receipt was received
- * - FAILED: Permanent failure or maximum retries reached
+ * - FAILED: Permanent failure, cancellation, or maximum retries reached
  * - INVALID_TOKEN: The registration is invalid or unregistered
  *
  * NOTE: An Expo ticket is not proof that a notification reached the device.
@@ -37,11 +38,20 @@ const expo = new Expo();
 
 // ─── Constants ───
 
-const MAX_BATCH_SIZE = 100; // Expo recommends batches of 100
-const MAX_RETRY_ATTEMPTS = 3;
-const RETRY_BACKOFF_MS = [60_000, 300_000, 900_000]; // 1min, 5min, 15min
-const PROCESSING_LEASE_MS = 5 * 60 * 1000; // 5 minutes — abandon threshold
-const RECEIPT_MIN_AGE_MS = 15 * 60 * 1000; // 15 minutes — Expo recommended delay
+export const MAX_BATCH_SIZE = 100; // Expo recommends batches of 100
+export const MAX_RETRY_ATTEMPTS = 3;
+export const RETRY_BACKOFF_MS = [60_000, 300_000, 900_000]; // 1min, 5min, 15min
+export const PROCESSING_LEASE_MS = 5 * 60 * 1000; // 5 minutes — abandon threshold
+export const RECEIPT_MIN_AGE_MS = 15 * 60 * 1000; // 15 minutes — Expo recommended delay
+export const MAX_RECEIPT_CHECK_ATTEMPTS = 5; // Prevent infinite receipt polling
+const RECONCILE_LOOKBACK_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+const ELIGIBLE_NOTIFICATION_TYPES = new Set(["MEDICINE_REMINDER", "MISSED_MEDICINE"]);
+const PERMANENT_TICKET_ERRORS = new Set([
+  "MessageTooBig",
+  "InvalidCredentials",
+  "MismatchSenderId",
+]);
 
 /** Generic notification content for privacy */
 const PUSH_CONTENT = {
@@ -52,10 +62,6 @@ const PUSH_CONTENT = {
   MISSED_MEDICINE: {
     title: "MediCare Alert",
     body: "You have a missed medicine alert. Open MediCare to view details.",
-  },
-  CAREGIVER_ALERT: {
-    title: "MediCare Alert",
-    body: "You have a new caregiver alert. Open MediCare to view details.",
   },
   DEFAULT: {
     title: "MediCare",
@@ -69,13 +75,12 @@ const PUSH_CONTENT = {
  * Queue push deliveries for a notification.
  * Creates PushDelivery records for each active push token belonging to the user.
  *
- * IDEMPOTENT: Uses unique(notificationId, mobilePushTokenId) — duplicate calls are safe.
+ * IDEMPOTENT: Uses unique(notificationId, mobilePushTokenId) via skipDuplicates.
  */
 export async function queuePushDeliveries(
   notificationId: string,
   userId: string
 ): Promise<number> {
-  // Find all active push tokens for this user
   const activeTokens = await prisma.mobilePushToken.findMany({
     where: {
       userId,
@@ -87,94 +92,90 @@ export async function queuePushDeliveries(
 
   if (activeTokens.length === 0) return 0;
 
-  let queued = 0;
+  const result = await prisma.pushDelivery.createMany({
+    data: activeTokens.map((token) => ({
+      notificationId,
+      mobilePushTokenId: token.id,
+      status: "PENDING",
+    })),
+    skipDuplicates: true,
+  });
 
-  for (const token of activeTokens) {
-    try {
-      await prisma.pushDelivery.create({
-        data: {
-          notificationId,
-          mobilePushTokenId: token.id,
-          status: "PENDING",
-        },
-      });
-      queued++;
-    } catch (error: unknown) {
-      // Handle unique constraint violation — already queued, that's fine
-      if (
-        error &&
-        typeof error === "object" &&
-        "code" in error &&
-        (error as { code: string }).code === "P2002"
-      ) {
-        continue;
-      }
-      // Log other errors but don't stop queuing
-      console.error(`Failed to queue push for token ${token.id}:`, error);
-    }
-  }
-
-  return queued;
+  return result.count;
 }
 
 // ─── Atomic Claim Helpers ───
 
 /**
- * Atomically claim PENDING deliveries for processing.
- * Uses a conditional UPDATE with status check to ensure only one dispatcher
- * can claim each delivery — concurrent cron executions are safe.
+ * Atomically claim eligible PENDING deliveries for processing using
+ * PostgreSQL row locking (FOR UPDATE SKIP LOCKED).
  *
- * Returns the IDs of successfully claimed deliveries.
+ * Only one dispatcher can claim each delivery, and no transaction is held open
+ * during subsequent network requests to Expo.
  */
-async function claimPendingDeliveries(deliveryIds: string[]): Promise<string[]> {
-  const now = new Date();
-  const claimed: string[] = [];
+async function claimPendingDeliveries(now: Date): Promise<string[]> {
+  const claimedRows = await prisma.$queryRaw<{ id: string }[]>`
+    UPDATE "PushDelivery"
+    SET "status" = 'PROCESSING',
+        "claimedAt" = ${now},
+        "updatedAt" = ${now}
+    WHERE "id" IN (
+      SELECT "id"
+      FROM "PushDelivery"
+      WHERE "status" = 'PENDING'
+        AND "attempts" < ${MAX_RETRY_ATTEMPTS}
+        AND ("nextRetryAt" IS NULL OR "nextRetryAt" <= ${now})
+      ORDER BY "createdAt" ASC
+      LIMIT ${MAX_BATCH_SIZE}
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING "id"
+  `;
 
-  for (const id of deliveryIds) {
-    try {
-      // Atomic conditional update: only succeeds if status is still PENDING
-      const result = await prisma.pushDelivery.updateMany({
-        where: {
-          id,
-          status: "PENDING",
-        },
-        data: {
-          status: "PROCESSING",
-          claimedAt: now,
-        },
-      });
-
-      if (result.count > 0) {
-        claimed.push(id);
-      }
-    } catch {
-      // If update fails, another process claimed it — skip
-    }
-  }
-
-  return claimed;
+  return claimedRows.map((row) => row.id);
 }
 
 /**
  * Recover abandoned PROCESSING deliveries whose lease has expired.
- * This handles the case where a dispatcher claimed deliveries but crashed
- * before completing the send.
+ * - Rows with remaining retries return to PENDING.
+ * - Rows that already exhausted MAX_RETRY_ATTEMPTS transition to FAILED.
  */
-async function recoverAbandonedClaims(): Promise<number> {
-  const leaseExpiry = new Date(Date.now() - PROCESSING_LEASE_MS);
+async function recoverAbandonedClaims(now: Date): Promise<number> {
+  const leaseExpiry = new Date(now.getTime() - PROCESSING_LEASE_MS);
+  const expiredWhere = {
+    status: "PROCESSING",
+    OR: [
+      { claimedAt: { lt: leaseExpiry } },
+      { claimedAt: null, updatedAt: { lt: leaseExpiry } },
+    ],
+  };
 
-  const result = await prisma.pushDelivery.updateMany({
-    where: {
-      status: "PROCESSING",
-      claimedAt: { lt: leaseExpiry },
-    },
-    data: {
-      status: "PENDING",
-      claimedAt: null,
-    },
-  });
+  const [retried, exhausted] = await prisma.$transaction([
+    prisma.pushDelivery.updateMany({
+      where: {
+        ...expiredWhere,
+        attempts: { lt: MAX_RETRY_ATTEMPTS },
+      },
+      data: {
+        status: "PENDING",
+        claimedAt: null,
+      },
+    }),
+    prisma.pushDelivery.updateMany({
+      where: {
+        ...expiredWhere,
+        attempts: { gte: MAX_RETRY_ATTEMPTS },
+      },
+      data: {
+        status: "FAILED",
+        claimedAt: null,
+        nextRetryAt: null,
+        expoErrorMessage: "Abandoned processing lease after maximum retry attempts",
+      },
+    }),
+  ]);
 
-  return result.count;
+  return retried.count + exhausted.count;
 }
 
 // ─── Send Pending Push Deliveries ───
@@ -189,15 +190,14 @@ export interface PushSendingSummary {
 
 /**
  * Process pending push deliveries in bounded batches.
- * Uses atomic claiming to prevent duplicate sends from concurrent cron executions.
  *
  * Flow:
  * 1. Recover abandoned PROCESSING claims
- * 2. Fetch eligible PENDING deliveries
- * 3. Atomically claim them (PENDING → PROCESSING)
- * 4. Build Expo messages (only for claimed deliveries)
+ * 2. Atomically claim eligible PENDING deliveries (PENDING → PROCESSING)
+ * 3. Re-read claimed records with latest notification & token owner state
+ * 4. Validate eligibility, recipient-owner match, token active state, and format
  * 5. Send to Expo (outside of any database transaction)
- * 6. Update status (PROCESSING → SENT or back to PENDING for retry)
+ * 6. Update status (PROCESSING → SENT, PENDING for retry, FAILED, or INVALID_TOKEN)
  */
 export async function sendPendingPushDeliveries(): Promise<PushSendingSummary> {
   const summary: PushSendingSummary = {
@@ -208,66 +208,83 @@ export async function sendPendingPushDeliveries(): Promise<PushSendingSummary> {
     errors: [],
   };
 
+  const now = new Date();
+
   // Step 1: Recover abandoned claims
   try {
-    summary.recovered = await recoverAbandonedClaims();
+    summary.recovered = await recoverAbandonedClaims(now);
   } catch (error) {
     summary.errors.push(
       `Lease recovery: ${error instanceof Error ? error.message : "Unknown"}`
     );
   }
 
-  // Step 2: Fetch eligible PENDING deliveries
-  const pendingDeliveries = await prisma.pushDelivery.findMany({
+  // Step 2: Atomically claim PENDING deliveries
+  const claimedIds = await claimPendingDeliveries(now);
+  if (claimedIds.length === 0) return summary;
+
+  // Step 3: Fetch latest state of claimed deliveries (fresh token owner & active status)
+  const claimedDeliveries = await prisma.pushDelivery.findMany({
     where: {
-      status: "PENDING",
-      attempts: { lt: MAX_RETRY_ATTEMPTS },
-      OR: [
-        { nextRetryAt: null },
-        { nextRetryAt: { lte: new Date() } },
-      ],
+      id: { in: claimedIds },
+      status: "PROCESSING",
     },
     include: {
       notification: {
-        select: { id: true, type: true, userId: true },
+        select: {
+          id: true,
+          type: true,
+          userId: true,
+          user: { select: { role: true } },
+        },
       },
       mobilePushToken: {
-        select: { id: true, expoPushToken: true, userId: true, isActive: true },
+        select: {
+          id: true,
+          expoPushToken: true,
+          userId: true,
+          isActive: true,
+          disabledAt: true,
+        },
       },
     },
-    take: MAX_BATCH_SIZE,
     orderBy: { createdAt: "asc" },
   });
 
-  if (pendingDeliveries.length === 0) return summary;
+  if (claimedDeliveries.length === 0) return summary;
 
-  // Step 3: Atomically claim deliveries
-  const deliveryIds = pendingDeliveries.map((d) => d.id);
-  const claimedIds = await claimPendingDeliveries(deliveryIds);
-
-  if (claimedIds.length === 0) return summary;
-
-  // Filter to only claimed deliveries
-  const claimedDeliveries = pendingDeliveries.filter((d) =>
-    claimedIds.includes(d.id)
-  );
-
-  // Step 4: Build Expo push messages
+  // Step 4: Validate and build Expo push messages
   const messages: ExpoPushMessage[] = [];
   const deliveryMap = new Map<number, (typeof claimedDeliveries)[0]>();
 
   for (const delivery of claimedDeliveries) {
-    const token = delivery.mobilePushToken.expoPushToken;
-
-    // SECURITY: Verify the delivery recipient still matches the token's current owner.
-    // This prevents Account A's notifications from being sent to Account B
-    // after a device switches accounts.
-    if (delivery.notification.userId !== delivery.mobilePushToken.userId) {
-      await prisma.pushDelivery.update({
-        where: { id: delivery.id },
+    // Only patient medication notifications are eligible for Phase 3 push
+    if (
+      !ELIGIBLE_NOTIFICATION_TYPES.has(delivery.notification.type) ||
+      delivery.notification.user.role !== "PATIENT"
+    ) {
+      await prisma.pushDelivery.updateMany({
+        where: { id: delivery.id, status: "PROCESSING" },
         data: {
           status: "FAILED",
           claimedAt: null,
+          nextRetryAt: null,
+          lastAttemptAt: new Date(),
+          expoErrorMessage: "Notification type or recipient not eligible for patient push",
+        },
+      });
+      summary.failed++;
+      continue;
+    }
+
+    // SECURITY: Verify delivery recipient still matches the token's current owner.
+    if (delivery.notification.userId !== delivery.mobilePushToken.userId) {
+      await prisma.pushDelivery.updateMany({
+        where: { id: delivery.id, status: "PROCESSING" },
+        data: {
+          status: "FAILED",
+          claimedAt: null,
+          nextRetryAt: null,
           lastAttemptAt: new Date(),
           expoErrorMessage: "Token owner mismatch — delivery cancelled for security",
         },
@@ -276,13 +293,14 @@ export async function sendPendingPushDeliveries(): Promise<PushSendingSummary> {
       continue;
     }
 
-    // Skip inactive tokens
-    if (!delivery.mobilePushToken.isActive) {
-      await prisma.pushDelivery.update({
-        where: { id: delivery.id },
+    // Skip inactive/disabled tokens
+    if (!delivery.mobilePushToken.isActive || delivery.mobilePushToken.disabledAt !== null) {
+      await prisma.pushDelivery.updateMany({
+        where: { id: delivery.id, status: "PROCESSING" },
         data: {
           status: "INVALID_TOKEN",
           claimedAt: null,
+          nextRetryAt: null,
           lastAttemptAt: new Date(),
           expoErrorMessage: "Token is inactive",
         },
@@ -291,9 +309,14 @@ export async function sendPendingPushDeliveries(): Promise<PushSendingSummary> {
       continue;
     }
 
+    const token = delivery.mobilePushToken.expoPushToken;
+
     // Validate the push token format
     if (!Expo.isExpoPushToken(token)) {
-      await disableInvalidToken(delivery.mobilePushToken.id, delivery.id);
+      await disableInvalidToken(delivery.mobilePushToken.id, delivery.id, {
+        errorCode: "InvalidTokenFormat",
+        errorMessage: "Malformed Expo push token",
+      });
       summary.invalidTokens++;
       continue;
     }
@@ -334,12 +357,11 @@ export async function sendPendingPushDeliveries(): Promise<PushSendingSummary> {
       for (let i = 0; i < tickets.length; i++) {
         const ticket = tickets[i];
         const delivery = deliveryMap.get(globalMsgIdx + i);
-
         if (!delivery) continue;
 
         if (ticket.status === "ok") {
-          await prisma.pushDelivery.update({
-            where: { id: delivery.id },
+          await prisma.pushDelivery.updateMany({
+            where: { id: delivery.id, status: "PROCESSING" },
             data: {
               status: "SENT",
               expoTicketId: ticket.id,
@@ -347,23 +369,27 @@ export async function sendPendingPushDeliveries(): Promise<PushSendingSummary> {
               lastAttemptAt: new Date(),
               claimedAt: null,
               nextRetryAt: null,
+              expoErrorCode: null,
+              expoErrorMessage: null,
             },
           });
           summary.sent++;
         } else {
-          // Error from Expo
           const errorCode = ticket.details?.error;
 
           if (errorCode === "DeviceNotRegistered") {
-            await disableInvalidToken(delivery.mobilePushToken.id, delivery.id);
+            await disableInvalidToken(delivery.mobilePushToken.id, delivery.id, {
+              errorCode,
+              errorMessage: ticket.message || "DeviceNotRegistered",
+            });
             summary.invalidTokens++;
           } else {
-            // Retryable or permanent error
             const attempts = (delivery.attempts || 0) + 1;
-            const isRetryable = attempts < MAX_RETRY_ATTEMPTS;
+            const isPermanent = Boolean(errorCode && PERMANENT_TICKET_ERRORS.has(errorCode));
+            const isRetryable = !isPermanent && attempts < MAX_RETRY_ATTEMPTS;
 
-            await prisma.pushDelivery.update({
-              where: { id: delivery.id },
+            await prisma.pushDelivery.updateMany({
+              where: { id: delivery.id, status: "PROCESSING" },
               data: {
                 status: isRetryable ? "PENDING" : "FAILED",
                 attempts: { increment: 1 },
@@ -381,29 +407,29 @@ export async function sendPendingPushDeliveries(): Promise<PushSendingSummary> {
         }
       }
     } catch (error) {
-      // Network error or Expo service unavailable
-      summary.errors.push(
-        error instanceof Error ? error.message : "Push send failed"
-      );
+      const errMsg = error instanceof Error ? error.message : "Push send failed";
+      summary.errors.push(errMsg);
 
-      // Release claims back to PENDING for retry
+      // Release claims back to PENDING (if retries remain) or FAILED
       for (let i = 0; i < chunk.length; i++) {
         const delivery = deliveryMap.get(globalMsgIdx + i);
         if (!delivery) continue;
 
         try {
           const attempts = (delivery.attempts || 0) + 1;
+          const isRetryable = attempts < MAX_RETRY_ATTEMPTS;
 
-          await prisma.pushDelivery.update({
-            where: { id: delivery.id },
+          await prisma.pushDelivery.updateMany({
+            where: { id: delivery.id, status: "PROCESSING" },
             data: {
-              status: "PENDING",
+              status: isRetryable ? "PENDING" : "FAILED",
               attempts: { increment: 1 },
               lastAttemptAt: new Date(),
               claimedAt: null,
-              nextRetryAt: new Date(
-                Date.now() + (RETRY_BACKOFF_MS[attempts - 1] || RETRY_BACKOFF_MS[2])
-              ),
+              nextRetryAt: isRetryable
+                ? new Date(Date.now() + (RETRY_BACKOFF_MS[attempts - 1] || RETRY_BACKOFF_MS[2]))
+                : null,
+              expoErrorMessage: errMsg,
             },
           });
         } catch {
@@ -426,16 +452,20 @@ export interface ReceiptCheckSummary {
   providerAccepted: number;
   failed: number;
   invalidTokens: number;
+  missingReceipts: number;
   errors: string[];
 }
 
 /**
  * Check push receipts for previously sent notifications.
- * Expo recommends checking receipts ~15 minutes after sending.
  *
- * Uses receiptCheckedAt to avoid checking the same receipt repeatedly.
- * Missing receipts (Expo hasn't processed yet) are left in SENT status
- * for the next check cycle.
+ * - Waits at least 15 minutes after submission (Expo guidance).
+ * - Atomically reserves rows with receiptCheckedAt + receiptAttempts so overlapping
+ *   runs never re-check the same receipt prematurely or repeatedly.
+ * - Handles missing receipts and temporary Expo failures with bounded retries
+ *   (MAX_RECEIPT_CHECK_ATTEMPTS).
+ * - Transitions successful receipts to PROVIDER_ACCEPTED (not guaranteed device display).
+ * - Disables DeviceNotRegistered tokens and marks delivery INVALID_TOKEN.
  */
 export async function checkPushReceipts(): Promise<ReceiptCheckSummary> {
   const summary: ReceiptCheckSummary = {
@@ -443,21 +473,19 @@ export async function checkPushReceipts(): Promise<ReceiptCheckSummary> {
     providerAccepted: 0,
     failed: 0,
     invalidTokens: 0,
+    missingReceipts: 0,
     errors: [],
   };
 
-  const receiptReadyThreshold = new Date(Date.now() - RECEIPT_MIN_AGE_MS);
+  const now = new Date();
+  const receiptReadyThreshold = new Date(now.getTime() - RECEIPT_MIN_AGE_MS);
 
-  // Find SENT deliveries with ticket IDs that:
-  // 1. Were sent at least 15 minutes ago (Expo guidance)
-  // 2. Have not been receipt-checked yet, OR were checked > 15 min ago (for retry)
-  const sentDeliveries = await prisma.pushDelivery.findMany({
+  const candidates = await prisma.pushDelivery.findMany({
     where: {
       status: "SENT",
       expoTicketId: { not: null },
-      lastAttemptAt: {
-        lte: receiptReadyThreshold,
-      },
+      lastAttemptAt: { lte: receiptReadyThreshold },
+      receiptAttempts: { lt: MAX_RECEIPT_CHECK_ATTEMPTS },
       OR: [
         { receiptCheckedAt: null },
         { receiptCheckedAt: { lte: receiptReadyThreshold } },
@@ -467,62 +495,84 @@ export async function checkPushReceipts(): Promise<ReceiptCheckSummary> {
     orderBy: { lastAttemptAt: "asc" },
   });
 
-  if (sentDeliveries.length === 0) return summary;
+  if (candidates.length === 0) return summary;
 
-  // Build ticket ID map
-  const ticketIdToDelivery = new Map<string, (typeof sentDeliveries)[0]>();
+  // Atomically reserve each delivery before calling Expo
+  const reserved: typeof candidates = [];
+  for (const delivery of candidates) {
+    if (!delivery.expoTicketId) continue;
+
+    const claimResult = await prisma.pushDelivery.updateMany({
+      where: {
+        id: delivery.id,
+        status: "SENT",
+        receiptAttempts: { lt: MAX_RECEIPT_CHECK_ATTEMPTS },
+        OR: [
+          { receiptCheckedAt: null },
+          { receiptCheckedAt: { lte: receiptReadyThreshold } },
+        ],
+      },
+      data: {
+        receiptCheckedAt: now,
+        receiptAttempts: { increment: 1 },
+      },
+    });
+
+    if (claimResult.count > 0) {
+      reserved.push(delivery);
+    }
+  }
+
+  if (reserved.length === 0) return summary;
+
+  const ticketIdToDelivery = new Map<string, (typeof reserved)[0]>();
   const ticketIds: string[] = [];
 
-  for (const delivery of sentDeliveries) {
+  for (const delivery of reserved) {
     if (delivery.expoTicketId) {
       ticketIds.push(delivery.expoTicketId);
       ticketIdToDelivery.set(delivery.expoTicketId, delivery);
     }
   }
 
-  // Mark all as checked before fetching (prevents re-checking on next cycle)
-  const checkedDeliveryIds = sentDeliveries
-    .filter((d) => d.expoTicketId)
-    .map((d) => d.id);
-
-  if (checkedDeliveryIds.length > 0) {
-    await prisma.pushDelivery.updateMany({
-      where: { id: { in: checkedDeliveryIds } },
-      data: { receiptCheckedAt: new Date() },
-    });
-  }
-
-  // Fetch receipts from Expo
   const receiptChunks = expo.chunkPushNotificationReceiptIds(ticketIds);
 
   for (const chunk of receiptChunks) {
     try {
       const receipts = await expo.getPushNotificationReceiptsAsync(chunk);
+      const returnedTicketIds = new Set<string>();
 
       for (const [ticketId, receipt] of Object.entries(receipts)) {
+        returnedTicketIds.add(ticketId);
         const delivery = ticketIdToDelivery.get(ticketId);
         if (!delivery) continue;
 
         summary.checked++;
 
         if (receipt.status === "ok") {
-          // Provider accepted — but this does NOT guarantee device display
+          // Provider accepted — NOT proof of device display
           await prisma.pushDelivery.update({
             where: { id: delivery.id },
             data: {
               status: "PROVIDER_ACCEPTED",
               expoReceiptStatus: "ok",
+              expoErrorCode: null,
+              expoErrorMessage: null,
             },
           });
           summary.providerAccepted++;
         } else {
-          // Error receipt
           const errorCode = receipt.details?.error;
 
           if (errorCode === "DeviceNotRegistered") {
-            await disableInvalidToken(delivery.mobilePushTokenId, delivery.id);
+            await disableInvalidToken(delivery.mobilePushTokenId, delivery.id, {
+              isReceiptCheck: true,
+              errorCode,
+              errorMessage: receipt.message || "DeviceNotRegistered",
+            });
             summary.invalidTokens++;
           } else {
+            // Permanent receipt error from provider — do not retry indefinitely
             await prisma.pushDelivery.update({
               where: { id: delivery.id },
               data: {
@@ -537,15 +587,52 @@ export async function checkPushReceipts(): Promise<ReceiptCheckSummary> {
         }
       }
 
-      // Handle missing receipts: tickets in this chunk that Expo didn't return
-      // a receipt for. Leave them in SENT status — they'll be retried next cycle.
-      // (receiptCheckedAt is already set, but the 15-min OR condition allows re-check)
+      // Handle missing receipts in this chunk safely with bounded retry
+      for (const ticketId of chunk) {
+        if (returnedTicketIds.has(ticketId)) continue;
+        const delivery = ticketIdToDelivery.get(ticketId);
+        if (!delivery) continue;
+
+        summary.missingReceipts++;
+        const currentAttempts = delivery.receiptAttempts + 1;
+
+        if (currentAttempts >= MAX_RECEIPT_CHECK_ATTEMPTS) {
+          await prisma.pushDelivery.update({
+            where: { id: delivery.id },
+            data: {
+              status: "FAILED",
+              expoErrorMessage: "Expo receipt unavailable after maximum check attempts",
+            },
+          });
+          summary.failed++;
+        }
+      }
     } catch (error) {
-      summary.errors.push(
-        error instanceof Error ? error.message : "Receipt check failed"
-      );
-      // On Expo service failure, the receiptCheckedAt is already set.
-      // The OR condition (receiptCheckedAt <= 15min ago) will allow retry next cycle.
+      const errMsg = error instanceof Error ? error.message : "Receipt check failed";
+      summary.errors.push(errMsg);
+
+      // Temporary Expo failure: leave in SENT (with 15m receiptCheckedAt cooldown)
+      // until MAX_RECEIPT_CHECK_ATTEMPTS is reached.
+      for (const ticketId of chunk) {
+        const delivery = ticketIdToDelivery.get(ticketId);
+        if (!delivery) continue;
+
+        const currentAttempts = delivery.receiptAttempts + 1;
+        if (currentAttempts >= MAX_RECEIPT_CHECK_ATTEMPTS) {
+          try {
+            await prisma.pushDelivery.update({
+              where: { id: delivery.id },
+              data: {
+                status: "FAILED",
+                expoErrorMessage: errMsg,
+              },
+            });
+            summary.failed++;
+          } catch {
+            // Best effort
+          }
+        }
+      }
     }
   }
 
@@ -568,18 +655,13 @@ export interface ReconciliationSummary {
  * 3. Next cron execution finds the Notification already exists
  * 4. PushDelivery is still missing
  *
- * This function:
- * 1. Finds recent eligible medication notifications (MEDICINE_REMINDER, MISSED_MEDICINE)
- * 2. Finds active device tokens for the notification recipient
- * 3. Creates missing PushDelivery records
- * 4. Uses unique constraint to avoid duplicates during concurrent execution
- *
  * SAFETY:
- * - Only processes patient medication notifications
- * - Verifies token ownership (userId match)
+ * - Only processes eligible patient medication notifications (MEDICINE_REMINDER, MISSED_MEDICINE)
+ * - Only pairs each notification with active tokens belonging to notification.userId
  * - Does not create duplicate Notification or MedicineLog records
  * - Does not affect MedicineLog state transitions
  * - Does not introduce caregiver push
+ * - Uses skipDuplicates on unique(notificationId, mobilePushTokenId)
  */
 export async function reconcileMissingDeliveries(): Promise<ReconciliationSummary> {
   const summary: ReconciliationSummary = {
@@ -588,13 +670,13 @@ export async function reconcileMissingDeliveries(): Promise<ReconciliationSummar
   };
 
   try {
-    // Find recent medication notifications (last 2 hours) that are eligible for push
-    const recentCutoff = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const recentCutoff = new Date(Date.now() - RECONCILE_LOOKBACK_MS);
 
     const eligibleNotifications = await prisma.notification.findMany({
       where: {
         type: { in: ["MEDICINE_REMINDER", "MISSED_MEDICINE"] },
         createdAt: { gte: recentCutoff },
+        user: { role: "PATIENT" },
       },
       select: {
         id: true,
@@ -605,54 +687,57 @@ export async function reconcileMissingDeliveries(): Promise<ReconciliationSummar
       },
     });
 
+    if (eligibleNotifications.length === 0) return summary;
+
+    // Fetch active tokens once per unique patient recipient
+    const userIds = Array.from(new Set(eligibleNotifications.map((n) => n.userId)));
+    const activeTokens = await prisma.mobilePushToken.findMany({
+      where: {
+        userId: { in: userIds },
+        isActive: true,
+        disabledAt: null,
+      },
+      select: { id: true, userId: true },
+    });
+
+    const tokensByUser = new Map<string, string[]>();
+    for (const token of activeTokens) {
+      const list = tokensByUser.get(token.userId) || [];
+      list.push(token.id);
+      tokensByUser.set(token.userId, list);
+    }
+
+    const missingDeliveries: {
+      notificationId: string;
+      mobilePushTokenId: string;
+      status: string;
+    }[] = [];
+
     for (const notification of eligibleNotifications) {
-      // Find active tokens for this notification's recipient
-      const activeTokens = await prisma.mobilePushToken.findMany({
-        where: {
-          userId: notification.userId, // SECURITY: Only the notification recipient's tokens
-          isActive: true,
-          disabledAt: null,
-        },
-        select: { id: true },
-      });
+      const userTokenIds = tokensByUser.get(notification.userId);
+      if (!userTokenIds || userTokenIds.length === 0) continue;
 
-      if (activeTokens.length === 0) continue;
-
-      // Find which tokens already have deliveries
       const existingTokenIds = new Set(
         notification.pushDeliveries.map((d) => d.mobilePushTokenId)
       );
 
-      // Create missing deliveries
-      for (const token of activeTokens) {
-        if (existingTokenIds.has(token.id)) continue;
-
-        try {
-          await prisma.pushDelivery.create({
-            data: {
-              notificationId: notification.id,
-              mobilePushTokenId: token.id,
-              status: "PENDING",
-            },
+      for (const tokenId of userTokenIds) {
+        if (!existingTokenIds.has(tokenId)) {
+          missingDeliveries.push({
+            notificationId: notification.id,
+            mobilePushTokenId: tokenId,
+            status: "PENDING",
           });
-          summary.reconciled++;
-        } catch (error: unknown) {
-          // Unique constraint violation — created by concurrent execution, that's fine
-          if (
-            error &&
-            typeof error === "object" &&
-            "code" in error &&
-            (error as { code: string }).code === "P2002"
-          ) {
-            continue;
-          }
-          summary.errors.push(
-            `Reconcile ${notification.id}/${token.id}: ${
-              error instanceof Error ? error.message : "Unknown"
-            }`
-          );
         }
       }
+    }
+
+    if (missingDeliveries.length > 0) {
+      const res = await prisma.pushDelivery.createMany({
+        data: missingDeliveries,
+        skipDuplicates: true,
+      });
+      summary.reconciled = res.count;
     }
   } catch (error) {
     summary.errors.push(
@@ -669,12 +754,9 @@ export async function reconcileMissingDeliveries(): Promise<ReconciliationSummar
  * Handle push token ownership change when a device switches accounts.
  *
  * When Account B registers a token that previously belonged to Account A:
- * 1. Cancel/fail all PENDING and PROCESSING deliveries for the old owner
- * 2. Reassign the token to the new owner
- *
- * This prevents Account A's notifications from being sent to Account B.
- *
- * Uses a transaction to ensure atomic ownership transfer.
+ * 1. Cancels all PENDING and PROCESSING deliveries for the old owner
+ * 2. Reassigns the token to the new owner
+ * 3. Never touches tokens belonging to either user on other devices
  */
 export async function transferTokenOwnership(
   expoPushToken: string,
@@ -682,14 +764,12 @@ export async function transferTokenOwnership(
   platform: string
 ): Promise<void> {
   await prisma.$transaction(async (tx) => {
-    // Find the existing token registration
     const existingToken = await tx.mobilePushToken.findUnique({
       where: { expoPushToken },
       select: { id: true, userId: true },
     });
 
     if (existingToken && existingToken.userId !== newUserId) {
-      // Token is being transferred — cancel outstanding deliveries for old owner
       await tx.pushDelivery.updateMany({
         where: {
           mobilePushTokenId: existingToken.id,
@@ -698,12 +778,12 @@ export async function transferTokenOwnership(
         data: {
           status: "FAILED",
           claimedAt: null,
+          nextRetryAt: null,
           expoErrorMessage: "Token ownership changed — delivery cancelled",
         },
       });
     }
 
-    // Upsert the token with new owner
     await tx.mobilePushToken.upsert({
       where: { expoPushToken },
       update: {
@@ -724,7 +804,56 @@ export async function transferTokenOwnership(
   });
 }
 
+/**
+ * Deactivate a user's push token on a specific device (on logout)
+ * and cancel any outstanding PENDING/PROCESSING deliveries for that token.
+ * Does NOT affect tokens belonging to the same user on other devices.
+ */
+export async function deactivateTokenForUser(
+  expoPushToken: string,
+  userId: string
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const token = await tx.mobilePushToken.findFirst({
+      where: {
+        expoPushToken,
+        userId,
+      },
+      select: { id: true },
+    });
+
+    if (!token) return;
+
+    await tx.mobilePushToken.update({
+      where: { id: token.id },
+      data: {
+        isActive: false,
+        disabledAt: new Date(),
+      },
+    });
+
+    await tx.pushDelivery.updateMany({
+      where: {
+        mobilePushTokenId: token.id,
+        status: { in: ["PENDING", "PROCESSING"] },
+      },
+      data: {
+        status: "FAILED",
+        claimedAt: null,
+        nextRetryAt: null,
+        expoErrorMessage: "Token deactivated on logout",
+      },
+    });
+  });
+}
+
 // ─── Token Management ───
+
+interface DisableTokenOptions {
+  isReceiptCheck?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}
 
 /**
  * Disable an invalid/unregistered push token.
@@ -732,26 +861,41 @@ export async function transferTokenOwnership(
  */
 async function disableInvalidToken(
   tokenId: string,
-  deliveryId: string
+  deliveryId: string,
+  options: DisableTokenOptions = {}
 ): Promise<void> {
   try {
+    const now = new Date();
+    const deliveryUpdate = options.isReceiptCheck
+      ? {
+          status: "INVALID_TOKEN",
+          claimedAt: null,
+          nextRetryAt: null,
+          expoReceiptStatus: "error",
+          expoErrorCode: options.errorCode || "DeviceNotRegistered",
+          expoErrorMessage: options.errorMessage || null,
+        }
+      : {
+          status: "INVALID_TOKEN",
+          claimedAt: null,
+          attempts: { increment: 1 },
+          lastAttemptAt: now,
+          nextRetryAt: null,
+          expoErrorCode: options.errorCode || "DeviceNotRegistered",
+          expoErrorMessage: options.errorMessage || null,
+        };
+
     await prisma.$transaction([
       prisma.mobilePushToken.update({
         where: { id: tokenId },
         data: {
           isActive: false,
-          disabledAt: new Date(),
+          disabledAt: now,
         },
       }),
       prisma.pushDelivery.update({
         where: { id: deliveryId },
-        data: {
-          status: "INVALID_TOKEN",
-          claimedAt: null,
-          attempts: { increment: 1 },
-          lastAttemptAt: new Date(),
-          nextRetryAt: null,
-        },
+        data: deliveryUpdate,
       }),
     ]);
   } catch (error) {

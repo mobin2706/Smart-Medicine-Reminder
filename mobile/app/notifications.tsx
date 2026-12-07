@@ -28,6 +28,8 @@ import { SafeHeader } from "../components/SafeHeader";
 import { ErrorState } from "../components/ErrorState";
 import { EmptyState } from "../components/EmptyState";
 import { NotificationService } from "../services/notification-service";
+import { useAuth } from "../context/auth-context";
+import { useNotifications } from "../context/notification-context";
 import type { Notification, NotificationType } from "../types";
 
 const NOTIFICATION_ICONS: Record<NotificationType, keyof typeof Ionicons.glyphMap> = {
@@ -51,6 +53,13 @@ const NOTIFICATION_COLORS: Record<NotificationType, string> = {
 export default function NotificationsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { user } = useAuth();
+  const {
+    isRegistered,
+    permissionStatus,
+    registerPush,
+    openNotificationSettings,
+  } = useNotifications();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -194,6 +203,38 @@ export default function NotificationsScreen() {
         onRightPress={unreadCount > 0 ? handleMarkAllRead : undefined}
       />
 
+      {user?.role === "PATIENT" && !isRegistered && (
+        <View style={styles.pushBanner}>
+          <Ionicons
+            name="notifications-off-outline"
+            size={20}
+            color={Colors.warning[700]}
+          />
+          <View style={styles.pushBannerContent}>
+            <Text style={styles.pushBannerTitle}>Push alerts are not enabled</Text>
+            <Text style={styles.pushBannerText}>
+              {permissionStatus === "denied"
+                ? "Open Android Settings → Apps → MediCare → Notifications to turn on reminders."
+                : "Enable notifications to receive medicine reminders outside the app."}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.pushBannerButton}
+            onPress={
+              permissionStatus === "denied"
+                ? openNotificationSettings
+                : () => {
+                    registerPush();
+                  }
+            }
+          >
+            <Text style={styles.pushBannerButtonText}>
+              {permissionStatus === "denied" ? "Settings" : "Enable"}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {notifications.length === 0 ? (
         <EmptyState
           icon="notifications-off-outline"
@@ -289,5 +330,41 @@ const styles = StyleSheet.create({
   notificationTime: {
     ...Typography.caption,
     color: Colors.textMuted,
+  },
+  pushBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: Colors.warning[50],
+    borderColor: Colors.warning[200],
+    borderWidth: 1,
+    borderRadius: 12,
+    marginHorizontal: Spacing.lg,
+    marginBottom: Spacing.md,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+  },
+  pushBannerContent: {
+    flex: 1,
+  },
+  pushBannerTitle: {
+    ...Typography.label,
+    color: Colors.warning[700],
+  },
+  pushBannerText: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  pushBannerButton: {
+    backgroundColor: Colors.primary[600],
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: 8,
+    minHeight: 40,
+    justifyContent: "center",
+  },
+  pushBannerButtonText: {
+    ...Typography.label,
+    color: Colors.white,
   },
 });

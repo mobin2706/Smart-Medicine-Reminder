@@ -65,6 +65,20 @@ export async function getPermissionStatus(): Promise<PushPermissionStatus> {
 }
 
 /**
+ * Check current notification permission status and whether the OS allows prompting again.
+ */
+export async function getPermissionDetails(): Promise<{
+  status: PushPermissionStatus;
+  canAskAgain: boolean;
+}> {
+  const { status, canAskAgain } = await Notifications.getPermissionsAsync();
+  return {
+    status: status as PushPermissionStatus,
+    canAskAgain: canAskAgain ?? true,
+  };
+}
+
+/**
  * Request notification permission from the user.
  * Returns the permission status after the request.
  */

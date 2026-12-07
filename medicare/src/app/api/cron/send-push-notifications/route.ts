@@ -4,12 +4,8 @@ import { sendPendingPushDeliveries, reconcileMissingDeliveries } from "@/lib/pus
 /**
  * GET /api/cron/send-push-notifications
  *
- * Cron endpoint that processes pending push deliveries.
+ * Cron endpoint that reconciles missing push deliveries and dispatches pending ones.
  * Protected by CRON_SECRET — not accessible to normal users.
- *
- * Also runs queue reconciliation to create any missing PushDelivery
- * records (handles the scenario where Notification was created but
- * PushDelivery creation failed).
  *
  * Vercel Cron config: vercel.json → { "path": "/api/cron/send-push-notifications", "schedule": "* * * * *" }
  * Local testing: curl -H "Authorization: Bearer <CRON_SECRET>" http://localhost:3000/api/cron/send-push-notifications

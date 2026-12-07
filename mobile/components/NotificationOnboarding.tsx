@@ -3,12 +3,8 @@
  *
  * A bottom-sheet style modal shown BEFORE the native permission dialog.
  * Explains what notifications are used for and gives the user a clear
- * opt-in / opt-out choice.
- *
- * Props:
- *  - visible: whether the modal is shown
- *  - onEnable: called when the user taps "Enable Notifications"
- *  - onDismiss: called when the user taps "Not Now"
+ * opt-in / opt-out choice, plus Android Settings guidance if permission
+ * is denied.
  */
 
 import React from "react";
@@ -29,17 +25,23 @@ import { Spacing, Radius, Shadow } from "../constants/spacing";
 
 interface NotificationOnboardingProps {
   visible: boolean;
+  mode?: "prompt" | "denied";
   onEnable: () => void;
   onDismiss: () => void;
+  onOpenSettings?: () => void;
 }
 
 // ─── Component ───
 
 export function NotificationOnboarding({
   visible,
+  mode = "prompt",
   onEnable,
   onDismiss,
+  onOpenSettings,
 }: NotificationOnboardingProps) {
+  const isDenied = mode === "denied";
+
   return (
     <Modal
       visible={visible}
@@ -51,39 +53,67 @@ export function NotificationOnboarding({
       <View style={styles.overlay}>
         <View style={styles.sheet}>
           {/* Icon */}
-          <View style={styles.iconContainer}>
+          <View
+            style={[
+              styles.iconContainer,
+              isDenied && styles.iconContainerWarning,
+            ]}
+          >
             <Ionicons
-              name="notifications-outline"
+              name={isDenied ? "settings-outline" : "notifications-outline"}
               size={40}
-              color={Colors.primary[600]}
+              color={isDenied ? Colors.warning[600] : Colors.primary[600]}
             />
           </View>
 
           {/* Title */}
-          <Text style={styles.title}>Stay on Track with Reminders</Text>
+          <Text style={styles.title}>
+            {isDenied
+              ? "Notifications Are Turned Off"
+              : "Stay on Track with Reminders"}
+          </Text>
 
           {/* Body */}
           <Text style={styles.body}>
-            MediCare can send you timely reminders for your medicines and alert
-            you about missed doses. Enable notifications to never miss a dose.
+            {isDenied
+              ? "Medicine reminders require notification permission. To enable them later, open Android Settings → Apps → MediCare → Notifications and turn on notifications."
+              : "MediCare can send you timely reminders for your medicines and alert you about missed doses. Enable notifications to never miss a dose."}
           </Text>
 
           {/* Primary button */}
-          <TouchableOpacity
-            style={styles.primaryButton}
-            activeOpacity={0.85}
-            onPress={onEnable}
-            accessibilityRole="button"
-            accessibilityLabel="Enable notifications"
-          >
-            <Ionicons
-              name="notifications"
-              size={20}
-              color={Colors.white}
-              style={styles.buttonIcon}
-            />
-            <Text style={styles.primaryButtonText}>Enable Notifications</Text>
-          </TouchableOpacity>
+          {isDenied ? (
+            <TouchableOpacity
+              style={styles.primaryButton}
+              activeOpacity={0.85}
+              onPress={onOpenSettings || onDismiss}
+              accessibilityRole="button"
+              accessibilityLabel="Open Android Settings"
+            >
+              <Ionicons
+                name="open-outline"
+                size={20}
+                color={Colors.white}
+                style={styles.buttonIcon}
+              />
+              <Text style={styles.primaryButtonText}>Open Android Settings</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={styles.primaryButton}
+              activeOpacity={0.85}
+              onPress={onEnable}
+              accessibilityRole="button"
+              accessibilityLabel="Enable notifications"
+            >
+              <Ionicons
+                name="notifications"
+                size={20}
+                color={Colors.white}
+                style={styles.buttonIcon}
+              />
+              <Text style={styles.primaryButtonText}>Enable Notifications</Text>
+            </TouchableOpacity>
+          )}
 
           {/* Secondary button */}
           <TouchableOpacity
@@ -91,14 +121,18 @@ export function NotificationOnboarding({
             activeOpacity={0.7}
             onPress={onDismiss}
             accessibilityRole="button"
-            accessibilityLabel="Not now"
+            accessibilityLabel={isDenied ? "Continue without notifications" : "Not now"}
           >
-            <Text style={styles.secondaryButtonText}>Not Now</Text>
+            <Text style={styles.secondaryButtonText}>
+              {isDenied ? "Continue Without Notifications" : "Not Now"}
+            </Text>
           </TouchableOpacity>
 
           {/* Footer hint */}
           <Text style={styles.hint}>
-            You can always enable notifications later in Settings.
+            {isDenied
+              ? "You can still view your schedule and log medicines inside the app."
+              : "You can always enable notifications later in Android Settings."}
           </Text>
         </View>
       </View>
@@ -135,6 +169,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     marginBottom: Spacing.lg,
+  },
+  iconContainerWarning: {
+    backgroundColor: Colors.warning[50],
   },
   title: {
     ...Typography.heading2,

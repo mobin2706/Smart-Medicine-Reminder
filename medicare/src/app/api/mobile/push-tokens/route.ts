@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/get-authenticated-user";
-import { prisma } from "@/lib/prisma";
 import { Expo } from "expo-server-sdk";
-import { transferTokenOwnership } from "@/lib/push-service";
+import {
+  transferTokenOwnership,
+  deactivateTokenForUser,
+} from "@/lib/push-service";
 
 /**
  * POST /api/mobile/push-tokens
@@ -11,9 +13,9 @@ import { transferTokenOwnership } from "@/lib/push-service";
  *
  * Account switching safety:
  * - If the token already exists for a DIFFERENT user, atomically transfers ownership
- *   and cancels all pending deliveries for the previous owner.
- * - If the token already exists for THIS user, updates lastSeenAt.
- * - Uses transactional ownership transfer to prevent race conditions.
+ *   and cancels all pending/processing deliveries for the previous owner.
+ * - If the token already exists for THIS user, updates lastSeenAt and re-activates it.
+ * - Does not deactivate tokens belonging to the same user on other devices.
  *
  * Body: { expoPushToken: string, platform?: "android" | "ios" }
  */
@@ -57,11 +59,6 @@ export async function POST(request: Request) {
     // Validate platform
     const validPlatform = platform === "ios" ? "ios" : "android";
 
-    // Use transactional ownership transfer for account switching safety.
-    // This atomically:
-    // 1. Cancels pending deliveries for the previous owner (if different)
-    // 2. Reassigns the token to the new owner
-    // 3. Does NOT deactivate tokens belonging to the same user on other devices
     await transferTokenOwnership(expoPushToken, user.id, validPlatform);
 
     return NextResponse.json({
@@ -82,9 +79,8 @@ export async function POST(request: Request) {
  *
  * Deactivate the authenticated user's push token on this device.
  * Used during logout to stop notifications for the previous account.
- *
- * Also cancels any pending deliveries for this token to prevent
- * them from being sent after the user logs out.
+ * Also cancels outstanding pending/processing deliveries for this token.
+ * Does not touch tokens belonging to this user on other devices.
  *
  * Body: { expoPushToken: string }
  */
@@ -108,38 +104,7 @@ export async function DELETE(request: Request) {
       );
     }
 
-    // Find the token (ownership check: must belong to this user)
-    const token = await prisma.mobilePushToken.findFirst({
-      where: {
-        expoPushToken,
-        userId: user.id,
-      },
-      select: { id: true },
-    });
-
-    if (token) {
-      // Use a transaction to deactivate token and cancel pending deliveries
-      await prisma.$transaction([
-        prisma.mobilePushToken.update({
-          where: { id: token.id },
-          data: {
-            isActive: false,
-            disabledAt: new Date(),
-          },
-        }),
-        prisma.pushDelivery.updateMany({
-          where: {
-            mobilePushTokenId: token.id,
-            status: { in: ["PENDING", "PROCESSING"] },
-          },
-          data: {
-            status: "FAILED",
-            claimedAt: null,
-            expoErrorMessage: "Token deactivated on logout",
-          },
-        }),
-      ]);
-    }
+    await deactivateTokenForUser(expoPushToken, user.id);
 
     return NextResponse.json({
       success: true,

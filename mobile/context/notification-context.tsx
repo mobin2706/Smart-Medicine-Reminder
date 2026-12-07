@@ -2,11 +2,12 @@
  * MediCare Mobile — Notification Context (Phase 3 — Hardened)
  *
  * Manages push notification lifecycle:
- * - Notification permission onboarding (explain before requesting)
+ * - Notification permission onboarding (explain benefits before requesting)
  * - Foreground notification handling
  * - Background notification response handling
  * - Notification tap → navigation
  * - Push token refresh detection
+ * - Android Settings guidance when permission is denied
  *
  * This provider is mounted in the root layout, above the router,
  * so listeners are registered once and cleaned up properly.
@@ -16,6 +17,7 @@
  */
 
 import React, { createContext, useContext, useEffect, useRef, useCallback, useState } from "react";
+import { Linking } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 import { useRouter } from "expo-router";
@@ -23,8 +25,9 @@ import { useAuth } from "./auth-context";
 import {
   registerForPushNotifications,
   setupNotificationChannel,
-  getPermissionStatus,
+  getPermissionDetails,
   registerTokenWithBackend,
+  type PushPermissionStatus,
   type PushRegistrationResult,
 } from "../services/push-notification-service";
 import { NotificationOnboarding } from "../components/NotificationOnboarding";
@@ -42,34 +45,47 @@ Notifications.setNotificationHandler({
 
 // ─── Storage Key ───
 
-const DECLINED_ONBOARDING_KEY = "medicare_notification_onboarding_declined";
+const DECLINED_ONBOARDING_PREFIX = "medicare_notification_onboarding_declined";
+
+function getDeclinedKey(userId: string): string {
+  return `${DECLINED_ONBOARDING_PREFIX}_${userId}`;
+}
 
 // ─── Context Type ───
 
 interface NotificationContextType {
-  /** Whether push notifications are set up and registered */
+  /** Whether push notifications are set up and registered with backend */
   isRegistered: boolean;
+  /** Current OS permission status */
+  permissionStatus: PushPermissionStatus | null;
+  /** Whether the OS allows prompting again */
+  canAskAgain: boolean;
   /** Last registration error, if any */
   registrationError: string | null;
   /** The Expo push token (null if not registered) */
   pushToken: string | null;
   /** Manually trigger push registration (e.g. from settings) */
   registerPush: () => Promise<PushRegistrationResult>;
+  /** Open OS app settings so user can enable notifications */
+  openNotificationSettings: () => Promise<void>;
   /** Whether the onboarding modal should be displayed */
   showOnboarding: boolean;
   /** User accepted — request real permission and register */
-  enableNotifications: () => void;
+  enableNotifications: () => Promise<void>;
   /** User declined — hide modal, persist preference */
   dismissOnboarding: () => void;
 }
 
 const NotificationContext = createContext<NotificationContextType>({
   isRegistered: false,
+  permissionStatus: null,
+  canAskAgain: true,
   registrationError: null,
   pushToken: null,
   registerPush: async () => ({ success: false }),
+  openNotificationSettings: async () => {},
   showOnboarding: false,
-  enableNotifications: () => {},
+  enableNotifications: async () => {},
   dismissOnboarding: () => {},
 });
 
@@ -84,10 +100,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const { user, isAuthenticated } = useAuth();
 
   const [isRegistered, setIsRegistered] = useState(false);
+  const [permissionStatus, setPermissionStatus] = useState<PushPermissionStatus | null>(null);
+  const [canAskAgain, setCanAskAgain] = useState(true);
   const [registrationError, setRegistrationError] = useState<string | null>(null);
   const [pushToken, setPushToken] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [hasDeclinedOnboarding, setHasDeclinedOnboarding] = useState(false);
+  const [onboardingMode, setOnboardingMode] = useState<"prompt" | "denied">("prompt");
 
   // Refs to prevent duplicate listener registration
   const notificationListener = useRef<Notifications.EventSubscription | null>(null);
@@ -98,14 +116,27 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const registerPush = useCallback(async (): Promise<PushRegistrationResult> => {
     const result = await registerForPushNotifications();
 
+    if (result.permissionStatus) {
+      setPermissionStatus(result.permissionStatus);
+    }
+
     if (result.success && result.token) {
       setPushToken(result.token);
       setIsRegistered(true);
       setRegistrationError(null);
     } else {
-      setRegistrationError(result.error || null);
-      // Do NOT show as registered if it failed
+      // Never show notifications as enabled unless registration actually succeeded
       setIsRegistered(false);
+      setPushToken(null);
+      setRegistrationError(result.error || null);
+    }
+
+    try {
+      const details = await getPermissionDetails();
+      setPermissionStatus(details.status);
+      setCanAskAgain(details.canAskAgain);
+    } catch {
+      // Best effort
     }
 
     return result;
@@ -113,76 +144,108 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   // ─── Onboarding Handlers ───
 
-  const enableNotifications = useCallback(() => {
-    setShowOnboarding(false);
-    // Now actually request permission and register
-    setupNotificationChannel().then(() => {
-      registerPush();
+  const persistDeclinedForCurrentUser = useCallback(() => {
+    if (!user?.id) return;
+    SecureStore.setItemAsync(getDeclinedKey(user.id), "true").catch(() => {
+      // Best effort persistence
     });
-  }, [registerPush]);
+  }, [user?.id]);
+
+  const enableNotifications = useCallback(async () => {
+    await setupNotificationChannel();
+    const result = await registerPush();
+
+    if (result.permissionStatus === "denied") {
+      // Avoid repeatedly asking on future logins; show Settings guidance instead
+      persistDeclinedForCurrentUser();
+      setOnboardingMode("denied");
+      setShowOnboarding(true);
+      return;
+    }
+
+    setShowOnboarding(false);
+  }, [registerPush, persistDeclinedForCurrentUser]);
 
   const dismissOnboarding = useCallback(() => {
     setShowOnboarding(false);
-    setHasDeclinedOnboarding(true);
-    // Persist the decline so we don't re-ask on next login
-    SecureStore.setItemAsync(DECLINED_ONBOARDING_KEY, "true").catch(() => {
-      // Best effort persistence
-    });
+    persistDeclinedForCurrentUser();
+  }, [persistDeclinedForCurrentUser]);
+
+  const openNotificationSettings = useCallback(async () => {
+    setShowOnboarding(false);
+    try {
+      await Linking.openSettings();
+    } catch {
+      // Best effort
+    }
   }, []);
 
   // ─── Determine whether to show onboarding on PATIENT login ───
   useEffect(() => {
-    if (!isAuthenticated || user?.role !== "PATIENT") {
-      // Not authenticated or not a patient — reset state
+    if (!isAuthenticated || !user || user.role !== "PATIENT") {
       setIsRegistered(false);
       setPushToken(null);
       setRegistrationError(null);
       setShowOnboarding(false);
+      setOnboardingMode("prompt");
       return;
     }
+
+    let cancelled = false;
 
     // Set up notification channel unconditionally (needed for displaying incoming pushes)
     setupNotificationChannel();
 
-    // Check if permission is already granted or if user previously declined onboarding
     async function checkPermissionState() {
       try {
-        const currentStatus = await getPermissionStatus();
+        const details = await getPermissionDetails();
+        if (cancelled) return;
 
-        if (currentStatus === "granted") {
-          // Permission already granted — silently register without showing onboarding
-          registerPush();
+        setPermissionStatus(details.status);
+        setCanAskAgain(details.canAskAgain);
+
+        if (details.status === "granted") {
+          // Permission already granted — register silently without showing onboarding
+          await registerPush();
           return;
         }
 
-        // Check if user previously declined the onboarding prompt
-        const declined = await SecureStore.getItemAsync(DECLINED_ONBOARDING_KEY);
+        // If OS permanently denied permission or user already declined onboarding,
+        // do NOT repeatedly prompt them.
+        if (details.status === "denied" && !details.canAskAgain) {
+          setIsRegistered(false);
+          return;
+        }
+
+        const declined = await SecureStore.getItemAsync(getDeclinedKey(user!.id));
+        if (cancelled) return;
 
         if (declined === "true") {
-          setHasDeclinedOnboarding(true);
-          // Don't show modal or request permission — respect their choice
+          setIsRegistered(false);
           return;
         }
 
-        // Permission not granted and user hasn't declined onboarding — show the modal
+        // Permission not granted and user hasn't declined — explain benefits first
+        setOnboardingMode("prompt");
         setShowOnboarding(true);
       } catch {
-        // If we can't determine status, don't block the user
+        // Don't block the user if permission check fails
       }
     }
 
     checkPermissionState();
-  }, [isAuthenticated, user?.role, registerPush]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, user?.id, user?.role, registerPush]);
 
   // ─── Notification Listeners ───
   useEffect(() => {
     // Foreground notification received
     notificationListener.current = Notifications.addNotificationReceivedListener(
       (_notification) => {
-        // Notification received in foreground — the handler above controls display.
-        // We don't need to take additional action here because the
-        // user can see the notification banner and tap it.
-        // Data refresh happens via the tap handler or manual pull-to-refresh.
+        // Foreground display handled by setNotificationHandler above.
       }
     );
 
@@ -195,10 +258,14 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
     // Push token refresh — re-register with backend if token changes
     tokenListener.current = Notifications.addPushTokenListener(async (newToken) => {
-      if (newToken.data && isAuthenticated) {
+      if (newToken.data && isAuthenticated && user?.role === "PATIENT") {
         const registered = await registerTokenWithBackend(newToken.data);
         if (registered) {
           setPushToken(newToken.data);
+          setIsRegistered(true);
+          setRegistrationError(null);
+        } else {
+          setIsRegistered(false);
         }
       }
     });
@@ -214,7 +281,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         tokenListener.current.remove();
       }
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, user?.role]);
 
   // ─── Handle Cold Start (app opened via notification tap when closed) ───
   useEffect(() => {
@@ -230,21 +297,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     (response: Notifications.NotificationResponse) => {
       const data = response.notification.request.content.data;
 
-      // Don't navigate if user is not authenticated
-      // The auth context will handle restoring the session
-      // and the route protection will redirect accordingly
       if (!isAuthenticated) {
         return;
       }
 
-      // Navigate to the Schedule tab (safe destination for all notification types)
-      // The actual destination is "schedule" — we don't trust arbitrary routes from push data
       const screen = data?.screen;
 
       if (screen === "schedule") {
         router.push("/(tabs)/schedule");
       } else {
-        // Default to schedule tab for all medication notifications
         router.push("/(tabs)/schedule");
       }
     },
@@ -255,9 +316,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     <NotificationContext.Provider
       value={{
         isRegistered,
+        permissionStatus,
+        canAskAgain,
         registrationError,
         pushToken,
         registerPush,
+        openNotificationSettings,
         showOnboarding,
         enableNotifications,
         dismissOnboarding,
@@ -266,8 +330,10 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       {children}
       <NotificationOnboarding
         visible={showOnboarding}
+        mode={onboardingMode}
         onEnable={enableNotifications}
         onDismiss={dismissOnboarding}
+        onOpenSettings={openNotificationSettings}
       />
     </NotificationContext.Provider>
   );

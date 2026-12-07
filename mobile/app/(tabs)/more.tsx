@@ -8,6 +8,7 @@ import { Spacing } from "../../constants/spacing";
 import { SafeHeader } from "../../components/SafeHeader";
 import { Card } from "../../components/Card";
 import { useAuth } from "../../context/auth-context";
+import { useNotifications } from "../../context/notification-context";
 
 const MENU_SECTIONS = [
   {
@@ -32,6 +33,31 @@ export default function MoreScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, logout } = useAuth();
+  const {
+    isRegistered,
+    permissionStatus,
+    registrationError,
+    registerPush,
+    openNotificationSettings,
+  } = useNotifications();
+
+  const handleNotificationSetup = async () => {
+    if (permissionStatus === "denied") {
+      openNotificationSettings();
+      return;
+    }
+    const result = await registerPush();
+    if (!result.success && result.permissionStatus === "denied") {
+      Alert.alert(
+        "Notifications Turned Off",
+        "To receive medicine reminders, open Android Settings → Apps → MediCare → Notifications and allow notifications.",
+        [
+          { text: "Not Now", style: "cancel" },
+          { text: "Open Settings", onPress: () => openNotificationSettings() },
+        ]
+      );
+    }
+  };
 
   const handleLogout = () => {
     Alert.alert("Log Out", "Are you sure you want to log out?", [
@@ -64,6 +90,70 @@ export default function MoreScreen() {
             </View>
           </View>
         </View>
+
+        {/* Push Notification Status (Patient only) */}
+        {user?.role === "PATIENT" && (
+          <View style={styles.pushStatusSection}>
+            <Card>
+              <View style={styles.pushStatusHeader}>
+                <View style={styles.pushStatusTitleRow}>
+                  <Ionicons
+                    name={isRegistered ? "notifications" : "notifications-off-outline"}
+                    size={22}
+                    color={isRegistered ? Colors.success[600] : Colors.warning[600]}
+                  />
+                  <Text style={styles.pushStatusTitle}>Medicine Push Alerts</Text>
+                </View>
+                <View
+                  style={[
+                    styles.pushBadge,
+                    isRegistered ? styles.pushBadgeEnabled : styles.pushBadgeDisabled,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.pushBadgeText,
+                      isRegistered
+                        ? styles.pushBadgeTextEnabled
+                        : styles.pushBadgeTextDisabled,
+                    ]}
+                  >
+                    {isRegistered ? "Enabled" : "Not Enabled"}
+                  </Text>
+                </View>
+              </View>
+
+              {!isRegistered && (
+                <>
+                  <Text style={styles.pushStatusHelp}>
+                    {permissionStatus === "denied"
+                      ? "Notification permission is turned off. Open Android Settings → Apps → MediCare → Notifications to enable reminders."
+                      : registrationError ||
+                        "Enable notifications to receive medicine reminders even when the app is closed."}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.pushActionButton}
+                    onPress={handleNotificationSetup}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      permissionStatus === "denied"
+                        ? "Open Android Settings"
+                        : "Enable Notifications"
+                    }
+                  >
+                    <Text style={styles.pushActionText}>
+                      {permissionStatus === "denied"
+                        ? "Open Android Settings"
+                        : permissionStatus === "granted"
+                        ? "Retry Registration"
+                        : "Enable Notifications"}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </Card>
+          </View>
+        )}
 
         {/* Menu Sections */}
         {MENU_SECTIONS.map((section) => (
@@ -137,6 +227,47 @@ const styles = StyleSheet.create({
   },
   roleText: { ...Typography.caption, color: Colors.primary[700], fontWeight: "600" },
   menuSection: { marginBottom: Spacing.lg, paddingHorizontal: Spacing.xl },
+  pushStatusSection: { marginBottom: Spacing.lg, paddingHorizontal: Spacing.xl },
+  pushStatusHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.sm,
+  },
+  pushStatusTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.sm,
+    flex: 1,
+  },
+  pushStatusTitle: { ...Typography.bodyBold, color: Colors.neutral[800] },
+  pushBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  pushBadgeEnabled: { backgroundColor: Colors.success[50] },
+  pushBadgeDisabled: { backgroundColor: Colors.warning[50] },
+  pushBadgeText: { ...Typography.caption, fontWeight: "700" },
+  pushBadgeTextEnabled: { color: Colors.success[700] },
+  pushBadgeTextDisabled: { color: Colors.warning[700] },
+  pushStatusHelp: {
+    ...Typography.caption,
+    color: Colors.neutral[600],
+    marginTop: Spacing.sm,
+    lineHeight: 18,
+  },
+  pushActionButton: {
+    marginTop: Spacing.md,
+    backgroundColor: Colors.primary[600],
+    borderRadius: 10,
+    paddingVertical: 12,
+    paddingHorizontal: Spacing.md,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 48,
+  },
+  pushActionText: { ...Typography.label, color: Colors.white },
   menuSectionTitle: {
     ...Typography.caption,
     color: Colors.neutral[400],
